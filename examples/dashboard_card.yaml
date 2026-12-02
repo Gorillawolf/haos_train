@@ -1,0 +1,13 @@
+# Paste as a Manual card on a dashboard.
+type: markdown
+title: Tåg från Storvreta
+content: |
+  {% set work = states('sensor.morning_train') != 'no_service' or states('sensor.evening_train') != 'no_service' %}
+  {% set ents = ['sensor.morning_train', 'sensor.evening_train'] if work else ['sensor.to_uppsala_train', 'sensor.to_gavle_train'] %}
+  {% for e in ents %}
+  {% set s = states(e) %}
+  {% set label = {'on_time': '✅ I tid', 'delayed': '⚠️ Försenat ' ~ state_attr(e, 'delay_minutes') ~ ' min', 'cancelled': '❌ Inställt'}.get(s, 'Inget tåg') %}
+  **{{ state_attr(e, 'from') }} → {{ state_attr(e, 'to') }}**
+  ## {{ state_attr(e, 'planned') | default('–', true) }} {{ label }}
+  {% if s == 'delayed' %}Beräknad avgång {{ state_attr(e, 'expected') }}{% endif %}
+  {% endfor %}

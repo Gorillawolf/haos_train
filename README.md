@@ -1,0 +1,256 @@
+# 🚆 Morning Train for Home Assistant
+
+**Is my train on time?** A Home Assistant app that answers that question at a glance for the commute between **Storvreta, Uppsala and Gävle**, using live data from [Trafikverket](https://data.trafikverket.se)'s open API.
+
+It shows when your train actually leaves, where along the line it is right now, and how punctual it has been. It also creates sensors, so Home Assistant can send a push notification when your train is late or cancelled.
+
+<p align="center">
+  <img src="docs/images/morning.png" width="260" alt="Morning view: the 07:45 is 6 minutes late and the train is between Örbyhus and Skyttorp">
+  &nbsp;
+  <img src="docs/images/evening.png" width="260" alt="Evening view in dark mode: the 17:21 to Gävle is on time">
+  &nbsp;
+  <img src="docs/images/weekend.png" width="260" alt="Saturday view: all-day departures toward Uppsala">
+</p>
+<p align="center"><sub>Weekday morning (late train) · weekday evening (dark mode) · Saturday all-day view. Screenshots use sample data.</sub></p>
+
+---
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Sensors](#sensors)
+- [Automations and dashboard cards](#automations-and-dashboard-cards)
+- [What the page shows](#what-the-page-shows)
+- [Weekends and public holidays](#weekends-and-public-holidays)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+
+---
+
+## Features
+
+| | |
+|---|---|
+| **On time or late, at a glance** | A big departure time in green, amber or red. When the train is late, the new time is shown with the planned time struck through. |
+| **Where is the train?** | A live line diagram of the stations before yours, with a marker on the last station the train reported from. |
+| **Your trains, not just the next one** | Set one or more usual departures (for example `07:15,07:45`). The app follows the first one that hasn't left yet. |
+| **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
+| **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
+| **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
+| **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time and minutes of delay. |
+| **Light and dark mode** | Follows your device's light or dark setting and works on a phone. |
+| **No extra accounts** | Only needs a free Trafikverket API key. Nothing is sent anywhere except Trafikverket and your own Home Assistant. |
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    TV["Trafikverket open API<br/>TrainAnnouncement + TrainStation"]
+    subgraph HA["Home Assistant"]
+        APP["Morning Train app<br/>(Python, polls every minute<br/>around your commute)"]
+        PAGE["Sidebar page<br/>Morning Train"]
+        SENS["sensor.morning_train<br/>sensor.evening_train<br/>sensor.to_uppsala_train<br/>sensor.to_gavle_train"]
+        AUTO["Your automations<br/>e.g. push notification"]
+    end
+    PHONE["📱 Phone"]
+
+    TV -- "departures, delays,<br/>stops along the route" --> APP
+    APP --> PAGE
+    APP --> SENS
+    SENS --> AUTO --> PHONE
+```
+
+1. **Departures.** The app asks Trafikverket for every train leaving Storvreta in your time window. It keeps the trains whose final destination, or one of the stations they pass, is your destination. A Sundsvall train that stops in Gävle counts as a Gävle train.
+2. **Delay.** For each train it compares the planned departure with the actual time (if it has left) or the estimated time. A train is *delayed* when that difference reaches `delay_threshold_minutes` (2 by default), and *cancelled* when Trafikverket marks it so.
+3. **Your train.** The main card shows your usual departure if you set one, otherwise the next train that hasn't left yet.
+4. **Position.** For that train the app fetches every stop on today's journey and finds the last station with a recorded arrival or departure time. That is where the marker goes.
+5. **Sensors.** The result is written to Home Assistant as sensors after every update.
+
+**How often it updates.** Every minute from 30 minutes before your window starts until 30 minutes after it ends, and every 10 minutes otherwise. That is a light load on Trafikverket's API.
+
+**Limits to know about.** The position only changes at stations where the train is scheduled to stop, and Trafikverket reports times shortly after the fact, so the marker can lag a minute or two. This is timetable data, not GPS.
+
+---
+
+## Installation
+
+### 1. Get a Trafikverket API key
+
+Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** and create an API key.
+
+### 2. Add this repository to Home Assistant
+
+1. Go to **Settings → Apps → App store**.
+2. Click **⋮** (top right) → **Repositories**.
+3. Add `https://github.com/Gorillawolf/haos_train` and close the dialog.
+4. Find **Morning Train** in the list and click **Install**. The first build takes a minute or two.
+
+> [!IMPORTANT]
+> Home Assistant can only add **public** repositories. If this repository is private, make it public under *Settings → General → Danger Zone* on GitHub first.
+
+### 3. Configure and start
+
+1. Open the **Configuration** tab and paste your key into `api_key`.
+2. Optionally set `usual_departure`, for example `07:15,07:45`.
+3. Click **Save**, then go to the **Info** tab, switch on **Show in sidebar** and click **Start**.
+4. Open **Morning Train** in the sidebar.
+
+---
+
+## Configuration
+
+| Option | Default | What it does |
+|---|---|---|
+| `api_key` | *(required)* | Your Trafikverket API key. Stored as a password field. |
+| `from_station` | `Storvreta` | The station you leave from. |
+| `to_station` | `Uppsala C` | Destination of the morning trip, and of the all-day "To Uppsala" view. |
+| `window_start` | `06:30` | Start of the morning window. |
+| `window_end` | `08:00` | End of the morning window. |
+| `usual_departure` | | Your morning train or trains, comma-separated: `07:45` or `07:15,07:45`. |
+| `evening_to_station` | `Gävle C` | Destination of the evening trip, and of the all-day "To Gävle" view. |
+| `evening_start` | `16:00` | Start of the evening window. |
+| `evening_end` | `21:00` | End of the evening window. |
+| `evening_usual_departure` | | Your evening train or trains. |
+| `dayoff_start` | `00:00` | Start of the all-day window on weekends and holidays. |
+| `dayoff_end` | `23:59` | End of the all-day window. |
+| `delay_threshold_minutes` | `2` | How many minutes late before a train counts as delayed. `5` matches the railways' own punctuality measure. |
+
+Station names must match Trafikverket's names exactly, for example `Uppsala C`, `Gävle C`, `Stockholm C`.
+
+**Several usual departures.** With `07:15,07:45`, the app follows the 07:15 until it has left, then switches to the 07:45. The history shows the worse of the two each day.
+
+---
+
+## Sensors
+
+The app creates four sensors. Only the two that match the kind of day are active; the others read `no_service`.
+
+| Sensor | Active on | Trip |
+|---|---|---|
+| `sensor.morning_train` | Weekdays | Storvreta → Uppsala C, morning window |
+| `sensor.evening_train` | Weekdays | Storvreta → Gävle C, evening window |
+| `sensor.to_uppsala_train` | Weekends and holidays | Storvreta → Uppsala C, all day |
+| `sensor.to_gavle_train` | Weekends and holidays | Storvreta → Gävle C, all day |
+
+**State:** `on_time`, `delayed`, `cancelled` or `no_service`.
+
+**Attributes:**
+
+| Attribute | Example | Meaning |
+|---|---|---|
+| `planned` | `07:45` | Timetabled departure from your station |
+| `expected` | `07:51` | Actual or estimated departure |
+| `delay_minutes` | `6` | Minutes late |
+| `destination` | `Uppsala C` | The train's final destination |
+| `from`, `to` | `Storvreta`, `Uppsala C` | The trip this sensor follows |
+| `usual_departures` | `["07:15", "07:45"]` | Your configured trains |
+
+> [!NOTE]
+> The sensors are written by the app, so after a Home Assistant restart they are briefly missing until the app's next update (at most 10 minutes).
+
+---
+
+## Automations and dashboard cards
+
+Ready-to-use examples are in [`examples/`](examples).
+
+### Push notification when your train is late
+
+[`examples/train_delay_notification.yaml`](examples/train_delay_notification.yaml) sends a time-sensitive push to your phone on weekday mornings:
+
+- **⚠️ 07:45 försenat 6 min**, with the expected departure time
+- a new message if the delay changes by 2 minutes or more
+- **❌ 07:45 är inställt** when cancelled
+- **✅ 07:45 går i tid igen** when it recovers
+- nothing at all on a normal morning, and nothing after the train has left
+
+To use it: create a new automation, choose **⋮ → Edit in YAML**, paste the file, and replace `notify.mobile_app_YOUR_PHONE` with your phone's notify service (find it under *Developer tools → Actions*). Change `mina_tag` to your own departure times.
+
+### Compact dashboard card
+
+[`examples/dashboard_card.yaml`](examples/dashboard_card.yaml) is a Markdown card that shows both of today's trips on any dashboard. It switches between the weekday and weekend sensors on its own:
+
+```
+Storvreta → Uppsala C
+07:45 ⚠️ Försenat 6 min
+Beräknad avgång 07:51
+```
+
+Add it via **Edit dashboard → Add card → Manual** and paste the file.
+
+---
+
+## What the page shows
+
+<img src="docs/images/timeline-history.png" width="300" align="right" alt="Morning timeline, departure list and 14-day history">
+
+**Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Tierp*.
+
+**Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in, times turn amber when that stop was late, your station is ringed and the destination is marked.
+
+**Timeline.** Every departure in your window on one line, coloured by status. Your train is the larger dot.
+
+**All departures.** The same trains as a list with their delay.
+
+**History.** The last 14 days, one square per day. Hover over a square to see the date and delay. History is kept for 60 days.
+
+**Morning / Evening switch.** The page opens on Morning before noon and Evening after.
+
+<br clear="right"/>
+
+---
+
+## Weekends and public holidays
+
+On days off the page shows a banner with the day's name and two tabs, **To Uppsala** and **To Gävle**, each with all departures for the day. The next eight are listed, with *Later today* and *Earlier today* folded away.
+
+The app works out Swedish public holidays itself, Easter included, so no extra integration is needed:
+
+New Year's Day · Epiphany · Good Friday · Easter Sunday · Easter Monday · May Day · Ascension Day · Whit Sunday · National Day · Midsummer Eve · Midsummer Day · All Saints' Day · Christmas Eve · Christmas Day · Boxing Day · New Year's Eve
+
+Christmas Eve, Midsummer Eve and New Year's Eve are included because trains run a Sunday-style timetable on those days.
+
+---
+
+## Troubleshooting
+
+Start with the app's **Log** tab. Trafikverket's error messages are printed there.
+
+| What you see | Likely cause |
+|---|---|
+| *Can't reach Trafikverket* on the page | Wrong or missing API key, or no internet. The log shows the exact error. |
+| *No trains found* | A station name doesn't match Trafikverket's spelling, or no trains run in your window. |
+| Sensors missing after a restart | Normal. They come back at the app's next update. |
+| The train marker seems stuck | The train is between two stops it doesn't stop at, or Trafikverket hasn't reported the latest station yet. |
+| Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:45`. |
+
+---
+
+## Development
+
+```
+haos_train/
+├── repository.yaml          # makes this a Home Assistant app repository
+├── morning_train/
+│   ├── config.yaml          # app manifest, options and schema
+│   ├── Dockerfile           # python:3.12-alpine, no extra packages
+│   ├── app.py               # polling, Trafikverket queries, sensors, web server
+│   ├── web/index.html       # the sidebar page (plain HTML, CSS and JS)
+│   ├── DOCS.md              # shown on the app's Documentation tab
+│   └── CHANGELOG.md
+├── examples/                # automation and dashboard card
+└── docs/images/             # screenshots for this page
+```
+
+The app uses only the Python standard library. It serves the page through Home Assistant ingress on port 8099 and keeps its history in `/data/history.json`.
+
+**Releasing an update.** Change the code, raise `version` in `morning_train/config.yaml`, add an entry to [`CHANGELOG.md`](morning_train/CHANGELOG.md), then commit and push. Home Assistant offers the update in the App store.
+
+---
+
+<sub>Not affiliated with Trafikverket. Train data from Trafikverket's open API at [data.trafikverket.se](https://data.trafikverket.se).</sub>

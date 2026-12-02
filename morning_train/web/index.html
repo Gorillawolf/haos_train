@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Morning Train</title>
+<style>
+:root{--bg:#f3f5f7;--card:#fff;--ink:#14212b;--mute:#6b7b88;--line:#e1e7ec;
+--ok:#1f9d63;--late:#e08a00;--bad:#d6404a;--none:#c3ccd3;--tint:var(--ok)}
+@media (prefers-color-scheme:dark){:root{--bg:#0f161c;--card:#18222b;--ink:#eaf0f4;--mute:#8a9ba8;--line:#27343f;--none:#3a4a57}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 ui-rounded,"SF Pro Rounded",system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:560px;margin:0 auto;padding:20px 16px 40px}
+.card{background:var(--card);border-radius:22px;padding:22px;margin-bottom:14px;border:1px solid var(--line)}
+.route{color:var(--mute);font-size:15px}
+.hero{border-top:6px solid var(--tint)}
+.big{font-size:clamp(52px,16vw,72px);white-space:nowrap;font-weight:700;letter-spacing:-2px;line-height:1;margin:14px 0 6px}
+.big s{font-size:clamp(20px,6vw,30px);color:var(--mute);font-weight:500;letter-spacing:0;margin-left:12px;text-decoration:line-through}
+.status{font-size:24px;font-weight:650;color:var(--tint)}
+.meta{color:var(--mute);margin-top:8px;font-size:15px}
+h2{font-size:15px;font-weight:600;color:var(--mute);margin:0 0 16px}
+.strip{position:relative;height:50px;margin:8px 6px 0}
+.strip:before{content:"";position:absolute;left:0;right:0;top:14px;height:4px;border-radius:2px;background:var(--line)}
+.dot{position:absolute;top:6px;width:20px;height:20px;margin-left:-10px;border-radius:50%;border:3px solid var(--card);background:var(--c);box-shadow:0 0 0 2px var(--c)}
+.dot.now{transform:scale(1.35)}.dot.now span{transform:translateX(-50%) scale(.74);top:34px;font-weight:700;color:var(--ink)}
+.dot span{position:absolute;top:30px;left:50%;transform:translateX(-50%);font-size:12px;color:var(--mute);white-space:nowrap}
+.ends{display:flex;justify-content:space-between;color:var(--mute);font-size:12px;margin:14px 0 0;border-top:1px solid var(--line);padding-top:6px}
+.row{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .t{font-weight:650;width:56px}.row .d{flex:1;color:var(--mute);font-size:14px}
+.pill{font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;color:#fff;background:var(--c)}
+.hist{display:flex;gap:6px;flex-wrap:wrap}
+.h{width:30px;height:30px;border-radius:9px;background:var(--c);display:grid;place-items:center;color:#fff;font-size:12px;font-weight:700}
+.on_time{--c:var(--ok)}.delayed{--c:var(--late)}.cancelled{--c:var(--bad)}.none{--c:var(--none)}
+.where{font-size:20px;font-weight:650;margin:-6px 0 2px}.sub{color:var(--mute);font-size:14px;margin-bottom:14px}
+.stop,.gap{display:grid;grid-template-columns:34px 1fr auto;align-items:center}
+.stop{min-height:30px}.gap{height:42px}
+.rail{position:relative;height:100%;display:grid;place-items:center}
+.gap .rail:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:4px;margin-left:-2px;border-radius:2px;background:var(--line)}
+.gap.done .rail:before{background:var(--tint)}
+.node{width:14px;height:14px;border-radius:50%;border:3px solid var(--line);background:var(--card);position:relative}
+.stop.passed .node,.stop.current .node{background:var(--tint);border-color:var(--tint)}
+.stop.mine .node{width:20px;height:20px;box-shadow:0 0 0 3px var(--card),0 0 0 5px var(--ink)}
+.stop.passed .sname,.stop.passed .stime{color:var(--mute)}
+.sname{font-weight:600}.sname small{display:block;font-weight:500;color:var(--mute);font-size:12px}
+.stime{font-weight:600}.stime.late{color:var(--late)}
+.train{position:relative;z-index:2;width:30px;height:30px;border-radius:50%;background:var(--tint);display:grid;place-items:center;box-shadow:0 0 0 4px var(--card)}
+.train svg{width:18px;height:18px;fill:#fff}
+.train:after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--tint);animation:p 2s ease-out infinite}
+@keyframes p{from{transform:scale(.9);opacity:.8}to{transform:scale(1.6);opacity:0}}
+@media (prefers-reduced-motion:reduce){.train:after{animation:none}}
+.tabs{display:flex;gap:6px;background:var(--line);padding:4px;border-radius:16px;margin-bottom:14px}
+.tabs button{flex:1;border:0;background:none;color:var(--mute);font:inherit;font-weight:650;padding:9px 6px;border-radius:12px;cursor:pointer;line-height:1.2}
+.tabs button small{display:block;font-weight:500;font-size:12px}
+.tabs button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.banner{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin-bottom:12px;color:var(--mute);font-size:14px;text-align:center}.banner b{color:var(--ink)}
+details{border-top:1px solid var(--line);margin-top:6px;padding-top:8px}
+summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600;padding:4px 0}
+.err{color:var(--bad);font-size:14px}
+</style></head><body><main id="app"></main>
+<script>
+const $=document.getElementById('app');
+const L={on_time:'On time',delayed:'Delayed',cancelled:'Cancelled'};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const mins=s=>{const[a,b]=s.split(':');return +a*60+ +b};
+const TRAIN='<div class="train"><svg viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 012 2v10a3 3 0 01-3 3l2 3h-2l-2-3H9l-2 3H5l2-3a3 3 0 01-3-3V5a2 2 0 012-2zm0 2v6h12V5H6zm2 9a1.2 1.2 0 100 2.4A1.2 1.2 0 008 14zm8 0a1.2 1.2 0 100 2.4 1.2 1.2 0 000-2.4z"/></svg></div>';
+const gap=(on,done)=>`<div class="gap${done?' done':''}"><div class="rail">${on?TRAIN:''}</div><span></span><span></span></div>`;
+function routeCard(r,tint){
+  const p=r.position,st=r.stops;let h=p.kind==='before'?gap(true,false):'';
+  st.forEach((s,i)=>{
+    const here=(p.kind==='at'||p.kind==='arrived')&&p.index===i;
+    h+=`<div class="stop ${s.state}${s.mine?' mine':''}"><div class="rail">${here?TRAIN:'<i class="node"></i>'}</div><div class="sname">${esc(s.name)}${s.mine?'<small>Your station</small>':s.dest?'<small>Destination</small>':''}</div><div class="stime${s.late>=2?' late':''}">${s.time}</div></div>`;
+    if(i<st.length-1)h+=gap(p.kind==='between'&&p.index===i,s.done_after);
+  });
+  return `<div class="card" style="--tint:var(${tint})"><h2>Where is the train?</h2><div class="where">${esc(p.label)}</div><div class="sub">${esc(p.sub||'')}&nbsp;</div>${h}</div>`;
+}
+let SEL=null,LAST=null;
+function pick(k){SEL=k;render(LAST)}
+const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${esc(x.product)} to ${esc(x.to)}</span><span class="pill ${x.status}">${x.status==='delayed'?'+'+x.delay+' min':L[x.status]}</span></div>`;
+function render(d){
+  LAST=d;const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
+  const key=d.trips[SEL]?SEL:d.default,T=d.trips[key],f=T.focus,[s,e]=T.window.map(mins);
+  let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · all-day departures</div>`:'';
+  h+=`<div class="tabs">${keys.map(k=>{const t=d.trips[k];return `<button class="${k===key?'on':''}" onclick="pick('${k}')">${esc(t.label)}<small>${esc(t.sub)}</small></button>`}).join('')}</div>`;
+  const route=`<div class="route">${esc(T.from)} to ${esc(T.to)}</div>`;
+  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?'Can’t reach Trafikverket':'No trains found'}</div><div class="meta">${T.error?esc(T.error):`Nothing departs between ${T.window[0]} and ${T.window[1]}.`}</div></div>`}
+  else{
+    const tint={on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
+    const txt=f.status==='delayed'?`Delayed ${f.delay} min`:L[f.status];
+    h+=`<div class="card hero" style="--tint:var(${tint})">${route}
+    <div class="big">${f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned}</div>
+    <div class="status">${txt}</div>
+    <div class="meta">${esc(f.product)} to ${esc(f.to)}${f.track?` · track ${esc(f.track)}`:''}${f.departed?' · departed':''}</div>
+    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}</div>`;
+    if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
+    if(!dayoff){
+      const dots=T.trains.map(x=>`<div class="dot ${x.status}${x.id===f.id?' now':''}" style="left:${(mins(x.planned)-s)/(e-s)*100}%"><span>${x.planned}</span></div>`).join('');
+      h+=`<div class="card"><h2>${esc(T.label)} timeline</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
+      h+=`<div class="card"><h2>All departures</h2>${T.trains.map(rowH).join('')}</div>`;
+    }else{
+      const gone=x=>x.departed||mins(x.planned)+x.delay<d.now_min-1;
+      const up=T.trains.filter(x=>!gone(x)),past=T.trains.filter(gone),soon=up.slice(0,8),later=up.slice(8);
+      h+=`<div class="card"><h2>Next departures</h2>${soon.length?soon.map(rowH).join(''):'<div class="meta">No more trains today.</div>'}${later.length?`<details><summary>Later today (${later.length})</summary>${later.map(rowH).join('')}</details>`:''}${past.length?`<details><summary>Earlier today (${past.length})</summary>${past.map(rowH).join('')}</details>`:''}</div>`;
+    }
+  }
+  if(T.history.length)h+=`<div class="card"><h2>${T.history.length>1?'Last '+T.history.length+' days':'Today'} · ${esc(T.label)}</h2><div class="hist">${T.history.map(x=>`<div class="h ${x.status}" title="${esc(x.date)}: ${esc(L[x.status]||'')} ${x.delay?x.delay+' min':''}">${x.date.slice(8)}</div>`).join('')}</div></div>`;
+  if(d.updated)h+=`<div class="route" style="text-align:center">Updated ${d.updated}</div>`;
+  $.innerHTML=h;
+}
+async function go(){try{render(await (await fetch('api/status')).json())}catch(x){$.innerHTML='<div class="card err">Add-on not responding.</div>'}}
+go();setInterval(go,30000);
+</script></body></html>

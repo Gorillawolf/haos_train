@@ -1,0 +1,58 @@
+alias: "Morgontåg: notis vid försening"
+description: >-
+  Skickar en notis till din telefon när ditt morgontåg (07:15 eller 07:45)
+  från Storvreta mot Uppsala är försenat, inställt eller blir i tid igen.
+  Bevakar först 07:15 och, när det har gått, 07:45. Bara vardagar och före avgång.
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: sensor.morning_train
+variables:
+  mina_tag: ["07:15", "07:45"]
+  ny: "{{ trigger.to_state.state if trigger.to_state else 'unknown' }}"
+  ny_planned: "{{ trigger.to_state.attributes.get('planned') if trigger.to_state else none }}"
+  ny_delay: "{{ (trigger.to_state.attributes.get('delay_minutes') or 0) | int(0) if trigger.to_state else 0 }}"
+  ny_expected: "{{ trigger.to_state.attributes.get('expected') if trigger.to_state else none }}"
+  samma_tag: >-
+    {{ trigger.from_state is not none
+       and trigger.from_state.attributes.get('planned') == ny_planned }}
+  gammal: "{{ trigger.from_state.state if samma_tag else 'on_time' }}"
+  gammal_delay: >-
+    {{ (trigger.from_state.attributes.get('delay_minutes') or 0) | int(0) if samma_tag else 0 }}
+  typ: >-
+    {% if ny == 'cancelled' and gammal != 'cancelled' %}installt
+    {% elif ny == 'delayed' and (gammal != 'delayed' or (ny_delay - gammal_delay) | abs >= 2) %}forsenat
+    {% elif ny == 'on_time' and gammal in ['delayed', 'cancelled'] %}i_tid
+    {% else %}inget{% endif %}
+conditions:
+  - condition: time
+    after: "05:30:00"
+    before: "08:15:00"
+    weekday: [mon, tue, wed, thu, fri]
+  # Bara våra tåg
+  - condition: template
+    value_template: "{{ ny_planned in mina_tag }}"
+  # Bara om något faktiskt ändrats som är värt en notis
+  - condition: template
+    value_template: "{{ typ != 'inget' }}"
+  # Inte efter att tåget har gått
+  - condition: template
+    value_template: >-
+      {% set t = ny_expected or ny_planned %}
+      {{ t is string and now().strftime('%H:%M') <= t }}
+actions:
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      title: >-
+        {% if typ == 'installt' %}❌ {{ ny_planned }} är inställt
+        {% elif typ == 'forsenat' %}⚠️ {{ ny_planned }} försenat {{ ny_delay }} min
+        {% else %}✅ {{ ny_planned }} går i tid igen{% endif %}
+      message: >-
+        {% if typ == 'installt' %}Tåget från Storvreta mot Uppsala är inställt. Kolla nästa avgång i appen.
+        {% elif typ == 'forsenat' %}Beräknad avgång från Storvreta {{ ny_expected }}.
+        {% else %}Avgång från Storvreta {{ ny_planned }} som vanligt.{% endif %}
+      data:
+        push:
+          interruption-level: time-sensitive
+        apns_headers:
+          apns-collapse-id: morgontag
