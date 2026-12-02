@@ -24,6 +24,11 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `delay_threshold_minutes` | 2 | Minutes late before a train counts as delayed |
 | `delay_growth_per_stop` | 0.5 | Extra minutes a late train is assumed to lose per remaining stop, until enough history is learned |
 | `history_days` | 30 | Days of past trips to fetch from Trafikverket at start-up, to learn from. `0` turns it off |
+| `learned_trips_max` | 1000 | Learned trips kept per trip type |
+| `language` | en | `en` or `sv` |
+| `disruptions` | true | Show Trafikverket's traffic messages for your route |
+| `mqtt` | false | Publish the sensors as MQTT entities (see below) |
+| `mqtt_host` … `mqtt_password` | | Only for a broker other than the Mosquitto app |
 
 Station names must match Trafikverket's names exactly (for example `Uppsala C`, `Gävle C`).
 
@@ -36,7 +41,7 @@ Station names must match Trafikverket's names exactly (for example `Uppsala C`, 
 | `sensor.to_uppsala_train` | Weekends and public holidays |
 | `sensor.to_gavle_train` | Weekends and public holidays |
 
-State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, and the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`.
+State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`.
 
 ## Early delay prediction
 
@@ -45,6 +50,18 @@ Trafikverket often updates the delay for your station late. The app looks at the
 The estimate learns from every finished trip, and from the last `history_days` days fetched from Trafikverket at start-up (then once a day after 03:00). It prefers, in order: how this same train usually develops from where it was last seen (4+ days of history), all trips past that station, the average growth per stop, and finally `delay_growth_per_stop`. The log line `backfill: {...}` shows how much history was found.
 
 The sensor state still follows Trafikverket, so existing automations keep working. Learned trips are stored in the app's private storage and never leave Home Assistant.
+
+## Disruptions, track changes and accuracy
+
+**Disruptions.** Trafikverket's traffic messages that affect a station on your route are shown in a red card, and in the sensor as `disruption` and `disruptions`.
+
+**Track changes.** If your train's track changes after it was first announced, the main card highlights the new track and the sensor sets `track_changed`.
+
+**Accuracy.** The *Prediction accuracy* card compares the app's estimate made 2+ stops away, and Trafikverket's estimate at the same moment, with the real departure over the last 30 days.
+
+## MQTT entities
+
+With `mqtt: true` the sensors are published over MQTT as a *Morning Train* device, with the same entity IDs. They survive restarts and can be renamed and put in areas. With the Mosquitto app nothing else is needed; the app gets the broker from Home Assistant. If the broker can't be reached, the app keeps writing the sensors the old way and logs `MQTT publish failed`.
 
 ## Weekends and public holidays
 

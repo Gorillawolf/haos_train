@@ -15,6 +15,7 @@ ADDON = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Southbound Upptåget, Gävle -> Uppsala, through Storvreta
 STATIONS = {"Gävle C": "Gä", "Skutskär": "Sk", "Älvkarleby": "Äk", "Tierp": "Tp", "Örbyhus": "Öb",
             "Vattholma": "Vhm", "Skyttorp": "Sko", "Storvreta": "Sva", "Uppsala C": "U"}
+COUNTY = {"Gä": 21, "Sk": 3, "Äk": 3, "Tp": 3, "Öb": 3, "Vhm": 3, "Sko": 3, "Sva": 3, "U": 3}
 SOUTH = [("Gä", "06:30"), ("Sk", "06:42"), ("Äk", "06:48"), ("Tp", "07:00"), ("Öb", "07:07"),
          ("Vhm", "07:12"), ("Sko", "07:16"), ("Sva", "07:20"), ("U", "07:30")]
 
@@ -39,6 +40,7 @@ class FakeTrafikverket:
 
     def __init__(self):
         self.ann = []
+        self.messages = []
         self.calls = 0
         self.fail = False
 
@@ -60,6 +62,18 @@ class FakeTrafikverket:
                     x["EstimatedTimeAtLocation"] = at(day, hm, est[loc]).isoformat()
                 self.ann.append(x)
 
+    def message(self, header, affected, start, end=None, county=3, deleted=False, desc="", updated=None, informed=True):
+        """Add a traffic message (TrainMessage 1.7) affecting the given station signatures."""
+        m = {"EventId": f"ev{len(self.messages)}", "Header": header, "ExternalDescription": desc, "CountyNo": [county],
+             "StartDateTime": start.isoformat(), "LastUpdateDateTime": (updated or start).isoformat(),
+             "TrafficImpact": [{"IsConfirmed": True, "AffectedLocation": [
+                 {"LocationSignature": a, "ShouldBeTrafficInformed": informed} for a in affected]}]}
+        if end:
+            m["EndDateTime"] = end.isoformat()
+        if deleted:
+            m["Deleted"] = True
+        self.messages.append(m)
+
     def query(self, xml):
         self.calls += 1
         if self.fail:
@@ -67,9 +81,12 @@ class FakeTrafikverket:
         if 'objecttype="TrainStation"' in xml:
             names = re.findall(r'name="AdvertisedLocationName" value="([^"]+)"', xml)
             sigs = re.findall(r'name="LocationSignature" value="([^"]+)"', xml)
-            rows = [{"AdvertisedLocationName": n, "LocationSignature": s} for n, s in STATIONS.items()
-                    if n in names or s in sigs]
+            rows = [{"AdvertisedLocationName": n, "LocationSignature": s, "CountyNo": [COUNTY[s]]}
+                    for n, s in STATIONS.items() if n in names or s in sigs]
             return {"TrainStation": rows}
+        if 'objecttype="TrainMessage"' in xml:
+            wanted = {int(c) for c in re.findall(r'name="CountyNo" value="(\d+)"', xml)}
+            return {"TrainMessage": [m for m in self.messages if wanted & set(m["CountyNo"])]}
         eq = dict(re.findall(r'<EQ name="(\w+)" value="([^"]*)"/>', xml))
         gte = re.search(r'<GTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)
         lte = re.search(r'<LTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)

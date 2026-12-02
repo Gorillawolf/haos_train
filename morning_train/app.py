@@ -1,4 +1,4 @@
-import json, os, re, threading, time, urllib.request
+import json, os, re, socket, ssl, struct, threading, time, urllib.request
 from datetime import date, datetime, timedelta, time as dtime
 from zoneinfo import ZoneInfo
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -17,21 +17,54 @@ HISTORY_DAYS = int(O.get("history_days", 30) or 0)  # days of Trafikverket histo
 MIN_SAMPLES = 4      # trips needed before a learned pattern is trusted
 RANGE_SAMPLES = 6    # trips needed before a "usually X-Y min" range is shown
 LOOKBACK_STOPS = 8   # how many stops before mine to learn from
-MAX_TRIPS = 400      # learned trips kept per trip type
+MAX_TRIPS = int(O.get("learned_trips_max", 1000) or 1000)  # learned trips kept per trip type
 HIST_LOCK = threading.RLock()
 
 
 def opt(k, d=""):
-    return (O.get(k) or d).strip()
+    return (str(O.get(k) or d)).strip()
+
+
+LANG = opt("language", "en") if opt("language", "en") in ("en", "sv") else "en"
+STR = {
+    "en": {"morning": "Morning", "evening": "Evening", "to": "to {x}", "to_tab": "To {x}", "all_day": "all day",
+           "not_started": "Hasn’t departed yet", "before": "Further up the line, near {x}",
+           "arrived": "Arrived at {x}", "at": "At {x}", "between": "Between {a} and {b}",
+           "stops_before": "{n} stop{s} before {x}", "at_now": "At {x} now",
+           "basis": "{d:+d} min at {x}, {n} stops away", "sensor": "{x} train"},
+    "sv": {"morning": "Morgon", "evening": "Kväll", "to": "mot {x}", "to_tab": "Mot {x}", "all_day": "hela dagen",
+           "not_started": "Har inte avgått än", "before": "Längre upp längs linjen, nära {x}",
+           "arrived": "Framme i {x}", "at": "Vid {x}", "between": "Mellan {a} och {b}",
+           "stops_before": "{n} {s} före {x}", "at_now": "Vid {x} nu",
+           "basis": "{d:+d} min vid {x}, {n} stationer bort", "sensor": "Tåg {x}"},
+}
+DAY_SV = {"New Year’s Day": "Nyårsdagen", "Epiphany": "Trettondedag jul", "Good Friday": "Långfredagen",
+          "Easter Sunday": "Påskdagen", "Easter Monday": "Annandag påsk", "May Day": "Första maj",
+          "Ascension Day": "Kristi himmelsfärdsdag", "Whit Sunday": "Pingstdagen", "National Day": "Nationaldagen",
+          "Midsummer Eve": "Midsommarafton", "Midsummer Day": "Midsommardagen", "All Saints’ Day": "Alla helgons dag",
+          "Christmas Eve": "Julafton", "Christmas Day": "Juldagen", "Boxing Day": "Annandag jul",
+          "New Year’s Eve": "Nyårsafton", "Saturday": "Lördag", "Sunday": "Söndag"}
+
+
+def T(key, **kw):
+    """A text in the configured language."""
+    if key == "stops_before":
+        n = kw["n"]
+        kw["s"] = ("s" if n != 1 else "") if LANG == "en" else ("stationer" if n != 1 else "station")
+    return STR[LANG].get(key, STR["en"][key]).format(**kw)
+
+
+def day_name(label):
+    return DAY_SV.get(label, label) if LANG == "sv" and label else label
 
 
 UP, GAV = opt("to_station", "Uppsala C"), opt("evening_to_station", "Gävle C")
 OFF_S, OFF_E = opt("dayoff_start", "00:00"), opt("dayoff_end", "23:59")
 WORK_TRIPS = [
-    {"key": "morning", "label": "Morning", "sub": f"to {UP}", "from": FROM, "to": UP,
+    {"key": "morning", "label": T("morning"), "sub": T("to", x=UP), "from": FROM, "to": UP,
      "start": opt("window_start", "06:30"), "end": opt("window_end", "08:00"),
      "usual": opt("usual_departure"), "before": 7},
-    {"key": "evening", "label": "Evening", "sub": f"to {GAV}", "from": FROM, "to": GAV,
+    {"key": "evening", "label": T("evening"), "sub": T("to", x=GAV), "from": FROM, "to": GAV,
      "start": opt("evening_start", "16:00"), "end": opt("evening_end", "21:00"),
      "usual": opt("evening_usual_departure"), "before": 3},
 ]
@@ -43,14 +76,17 @@ def short(station):
 
 
 OFF_TRIPS = [
-    {"key": "to_uppsala", "label": f"To {short(UP)}", "sub": "all day", "from": FROM, "to": UP,
+    {"key": "to_uppsala", "label": T("to_tab", x=short(UP)), "sub": T("all_day"), "from": FROM, "to": UP,
      "start": OFF_S, "end": OFF_E, "usual": "", "before": 7},
-    {"key": "to_gavle", "label": f"To {short(GAV)}", "sub": "all day", "from": FROM, "to": GAV,
+    {"key": "to_gavle", "label": T("to_tab", x=short(GAV)), "sub": T("all_day"), "from": FROM, "to": GAV,
      "start": OFF_S, "end": OFF_E, "usual": "", "before": 3},
 ]
 TRIPS = WORK_TRIPS + OFF_TRIPS
 sigs, lock = {}, threading.Lock()
-state = {"trips": {t["key"]: {"trains": [], "route": None, "error": None} for t in TRIPS}, "updated": None}
+state = {"trips": {t["key"]: {"trains": [], "route": None, "error": None, "disruptions": [], "accuracy": {"trips": 0}}
+                   for t in TRIPS}, "updated": None}
+SHOW_DISRUPTIONS = O.get("disruptions", True) is not False
+MQTT_ON = O.get("mqtt", False) is True
 
 
 def easter(y):
@@ -109,11 +145,14 @@ def sig(name):
             f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
             f'<FILTER><EQ name="AdvertisedLocationName" value="{name}"/></FILTER>'
             f'</QUERY></REQUEST>')
-        sigs[name] = res["TrainStation"][0]["LocationSignature"]
+        row = res["TrainStation"][0]
+        sigs[name] = row["LocationSignature"]
+        counties[row["LocationSignature"]] = row.get("CountyNo") or []
     return sigs[name]
 
 
 names = {}
+counties = {}   # station signature -> county numbers, used to look up traffic messages
 
 
 def name_of(codes):
@@ -126,6 +165,7 @@ def name_of(codes):
                 f'<FILTER><OR>{eqs}</OR></FILTER></QUERY></REQUEST>')
             for r in res.get("TrainStation", []):
                 names[r["LocationSignature"]] = r["AdvertisedLocationName"]
+                counties[r["LocationSignature"]] = r.get("CountyNo") or []
         except Exception as e:
             print("name lookup failed:", e)
     return {c: names.get(c, c) for c in codes}
@@ -309,7 +349,7 @@ def route_for(ident, day, tr):
         shown = dep_act or arr_act or est or planned
         state_ = "passed" if (dep_act if dep else arr_act) else ("current" if arr_act else "upcoming")
         obs, _ = observed(stops[loc])
-        items.append({"name": nm[loc], "time": shown.strftime("%H:%M"), "state": state_,
+        items.append({"name": nm[loc], "sig": loc, "time": shown.strftime("%H:%M"), "state": state_,
                       "late": max(0, mins_between(shown, planned)),
                       "obs": obs, "planned": planned.strftime("%H:%M"), "pred": None,
                       "mine": loc == frm, "dest": loc == to, "done_after": False})
@@ -317,24 +357,24 @@ def route_for(ident, day, tr):
         items[i]["done_after"] = items[i + 1]["state"] != "upcoming"
     sub = None
     if last_all < 0:
-        pos = {"kind": "not_started", "index": -1, "label": "Hasn’t departed yet"}
+        pos = {"kind": "not_started", "index": -1, "label": T("not_started")}
     elif last_all < first:
-        pos = {"kind": "before", "index": -1, "label": f"Further up the line, near {nm[order[last_all]]}"}
+        pos = {"kind": "before", "index": -1, "label": T("before", x=nm[order[last_all]])}
     elif last_all > i_to:
-        pos = {"kind": "arrived", "index": len(items) - 1, "label": f"Arrived at {items[-1]['name']}"}
+        pos = {"kind": "arrived", "index": len(items) - 1, "label": T("arrived", x=items[-1]['name'])}
     else:
         j = last_all - first
         if items[j]["state"] == "current":
-            pos = {"kind": "at", "index": j, "label": f"At {items[j]['name']}"}
+            pos = {"kind": "at", "index": j, "label": T("at", x=items[j]['name'])}
         elif j == len(items) - 1:
-            pos = {"kind": "arrived", "index": j, "label": f"Arrived at {items[j]['name']}"}
+            pos = {"kind": "arrived", "index": j, "label": T("arrived", x=items[j]['name'])}
         else:
-            pos = {"kind": "between", "index": j, "label": f"Between {items[j]['name']} and {items[j + 1]['name']}"}
+            pos = {"kind": "between", "index": j, "label": T("between", a=items[j]['name'], b=items[j + 1]['name'])}
     away = i_from - last_all
     if last_all >= 0 and away > 0:
-        sub = f"{away} stop{'s' if away != 1 else ''} before {tr['from']}"
+        sub = T("stops_before", n=away, x=tr['from'])
     elif last_all >= 0 and last_all == i_from and pos["kind"] == "at":
-        sub = f"At {tr['from']} now"
+        sub = T("at_now", x=tr['from'])
     pos["sub"] = sub
 
     # Prediction: carry the latest delay seen before my station forward, using what history says happens next
@@ -426,6 +466,245 @@ def backfill(today, days=None, pause=0.5):
     return stats
 
 
+# ---------------------------------------------------------------- traffic messages (disruptions)
+
+_msg_cache = {"key": None, "at": 0.0, "rows": []}
+
+
+def train_messages(county_list):
+    """Trafikverket's current traffic messages for these counties, cached for two minutes."""
+    key = tuple(sorted(county_list))
+    if _msg_cache["key"] == key and time.time() - _msg_cache["at"] < 120:
+        return _msg_cache["rows"]
+    eqs = "".join(f'<EQ name="CountyNo" value="{c}"/>' for c in key)
+    res = query(f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainMessage" schemaversion="1.7">'
+                f'<FILTER><OR>{eqs}</OR></FILTER></QUERY></REQUEST>')
+    rows = res.get("TrainMessage", [])
+    _msg_cache.update(key=key, at=time.time(), rows=rows)
+    return rows
+
+
+def _clock(dt, now):
+    if not dt:
+        return None
+    return dt.strftime("%H:%M") if dt.date() == now.date() else dt.strftime("%d/%m %H:%M")
+
+
+def disruptions_for(station_sigs, now):
+    """Active traffic messages that affect any of these stations, newest first (at most three)."""
+    station_sigs = {x for x in station_sigs if x}
+    cs = sorted({c for sg in station_sigs for c in counties.get(sg, [])})
+    if not SHOW_DISRUPTIONS or not cs:
+        return []
+    out = []
+    for m in train_messages(cs):
+        if m.get("Deleted"):
+            continue
+        start, end = t(m.get("StartDateTime")), t(m.get("EndDateTime"))
+        if (start and start > now) or (end and end < now):
+            continue
+        hit = set()
+        for ti in m.get("TrafficImpact") or []:
+            locs = [a.get("LocationSignature") for a in (ti.get("AffectedLocation") or [])
+                    if a.get("ShouldBeTrafficInformed", True)]
+            hit |= set(locs or (ti.get("FromLocation") or []) + (ti.get("ToLocation") or []))
+        if not hit & station_sigs:
+            continue
+        reason = ", ".join(r.get("Description", "") for r in (m.get("ReasonCode") or []) if r.get("Description"))
+        upd = t(m.get("LastUpdateDateTime")) or start
+        out.append({"id": m.get("EventId"), "header": m.get("Header") or reason or "",
+                    "description": (m.get("ExternalDescription") or "").strip(),
+                    "start": _clock(start, now), "expected_end": _clock(t(m.get("PrognosticatedEndDateTimeTrafficImpact")), now),
+                    "updated": _clock(upd, now), "_sort": upd.isoformat() if upd else ""})
+    out.sort(key=lambda d: d["_sort"], reverse=True)
+    for d in out:
+        d.pop("_sort")
+    return out[:3]
+
+
+# ---------------------------------------------------------------- track changes
+
+first_track = {}   # "date:train" -> the first track announced today
+
+
+def mark_tracks(day, trains):
+    """Flag trains whose departure track changed since the app first saw it (or that Trafikverket marks as changed)."""
+    today = day.isoformat()
+    for k in [k for k in first_track if not k.startswith(today)]:
+        del first_track[k]
+    for x in trains:
+        k, track = f"{today}:{x['id']}", x.get("track")
+        if track and k not in first_track:
+            first_track[k] = track
+        prev = first_track.get(k)
+        moved = bool(track and prev and track != prev)
+        x["track_changed"] = moved or "spårändr" in (x.get("note") or "").lower()
+        x["previous_track"] = prev if moved else None
+
+
+# ---------------------------------------------------------------- prediction accuracy
+
+ACC_DAYS = 30
+
+
+def note_prediction(key, day, x, p):
+    """Remember the latest early estimate (2+ stops away) for a train, next to what Trafikverket said then."""
+    k = f"{day.isoformat()}:{x['id']}"
+    new = {"date": day.isoformat(), "id": str(x["id"]), "pred": p["delay"], "tv": x["delay"],
+           "method": p["method"], "stops": p["stops_left"]}
+    with HIST_LOCK:
+        h = load_hist()
+        g = h.setdefault("_pending", {}).setdefault(key, {})
+        if g.get(k) == new:
+            return
+        g[k] = new
+        cut = (day - timedelta(days=2)).isoformat()
+        for kk in [kk for kk, v in g.items() if v["date"] < cut]:
+            del g[kk]
+        save_hist(h)
+
+
+def settle_predictions(key, day, trains):
+    """When a train with a remembered estimate has left, store how the estimate turned out."""
+    g = load_hist().get("_pending", {}).get(key, {})
+    done = [(f"{day.isoformat()}:{x['id']}", x) for x in trains
+            if x["departed"] and x["status"] != "cancelled" and f"{day.isoformat()}:{x['id']}" in g]
+    if not done:
+        return
+    with HIST_LOCK:
+        h = load_hist()
+        g = h.setdefault("_pending", {}).setdefault(key, {})
+        a = h.setdefault("_accuracy", {}).setdefault(key, {})
+        for k, x in done:
+            v = g.pop(k, None)
+            if v:
+                a[k] = {**v, "final": x["delay"]}
+        for kk in sorted(a)[:-500]:
+            del a[kk]
+        save_hist(h)
+
+
+def accuracy(key, today):
+    """How often the early estimate, and Trafikverket's own estimate at the same moment, were within 2 minutes."""
+    cut = (today - timedelta(days=ACC_DAYS)).isoformat()
+    rows = [v for v in load_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    if not rows:
+        return {"trips": 0, "days": ACC_DAYS}
+    n = len(rows)
+    err = lambda f: [abs(r[f] - r["final"]) for r in rows]
+    return {"trips": n, "days": ACC_DAYS,
+            "app_within_2": round(100 * sum(e <= 2 for e in err("pred")) / n),
+            "tv_within_2": round(100 * sum(e <= 2 for e in err("tv")) / n),
+            "app_avg_error": round(sum(err("pred")) / n, 1), "tv_avg_error": round(sum(err("tv")) / n, 1)}
+
+
+# ---------------------------------------------------------------- MQTT (optional)
+
+_mqtt = {"configured": set(), "cleaned": set(), "error": None, "n": 0}
+
+
+def _mqtt_str(text):
+    b = text.encode()
+    return struct.pack("!H", len(b)) + b
+
+
+def _mqtt_len(n):
+    out = b""
+    while True:
+        d, n = n % 128, n // 128
+        out += bytes([d | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _recv(sock, n):
+    buf = b""
+    while len(buf) < n:
+        c = sock.recv(n - len(buf))
+        if not c:
+            raise OSError("MQTT broker closed the connection")
+        buf += c
+    return buf
+
+
+def mqtt_broker():
+    """Broker from the options, otherwise the one Home Assistant provides (the Mosquitto app)."""
+    host = opt("mqtt_host")
+    if host:
+        return {"host": host, "port": int(O.get("mqtt_port") or 1883), "username": opt("mqtt_username"),
+                "password": opt("mqtt_password"), "ssl": False}
+    tok = os.environ.get("SUPERVISOR_TOKEN")
+    if not tok:
+        return None
+    req = urllib.request.Request("http://supervisor/services/mqtt", headers={"Authorization": f"Bearer {tok}"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        d = json.load(r).get("data") or {}
+    return {"host": d["host"], "port": int(d.get("port") or 1883), "username": d.get("username") or "",
+            "password": d.get("password") or "", "ssl": bool(d.get("ssl"))}
+
+
+def mqtt_publish(broker, msgs):
+    """Publish [(topic, payload, retain)] at QoS 0 over one short MQTT 3.1.1 connection."""
+    sock = socket.create_connection((broker["host"], broker["port"]), timeout=10)
+    if broker.get("ssl"):
+        sock = ssl.create_default_context().wrap_socket(sock, server_hostname=broker["host"])
+    try:
+        _mqtt["n"] += 1   # a fresh client id per connection, so the broker never drops an earlier one mid-publish
+        flags, tail = 0x02, _mqtt_str(f"morning_train_{os.getpid()}_{_mqtt['n']}")
+        if broker.get("username"):
+            flags |= 0x80
+            tail += _mqtt_str(broker["username"])
+            if broker.get("password"):
+                flags |= 0x40
+                tail += _mqtt_str(broker["password"])
+        body = _mqtt_str("MQTT") + bytes([4, flags]) + struct.pack("!H", 30) + tail
+        sock.sendall(bytes([0x10]) + _mqtt_len(len(body)) + body)
+        ack = _recv(sock, 4)
+        if ack[0] != 0x20 or ack[3] != 0:
+            raise OSError(f"MQTT broker refused the connection (code {ack[3]})")
+        for topic, payload, retain in msgs:
+            body = _mqtt_str(topic) + (payload if isinstance(payload, bytes) else str(payload).encode())
+            sock.sendall(bytes([0x30 | (1 if retain else 0)]) + _mqtt_len(len(body)) + body)
+        sock.sendall(b"\xe0\x00")
+        # Wait for the broker to close its side: it does so only after handling everything sent before DISCONNECT.
+        sock.settimeout(3)
+        try:
+            while sock.recv(64):
+                pass
+        except OSError:
+            pass
+    finally:
+        sock.close()
+
+
+def mqtt_messages(tr, state_, attrs, with_config):
+    base = f"morning_train/{tr['key']}"
+    msgs = []
+    if with_config:
+        # State and attributes travel in ONE message, so Home Assistant updates them together. With two topics an
+        # automation could fire on the new state while still seeing the old attributes.
+        cfg = {"name": tr["label"], "unique_id": f"morning_train_{tr['key']}",
+               "default_entity_id": f"sensor.{tr['key']}_train", "icon": "mdi:train",
+               "state_topic": f"{base}/state", "value_template": "{{ value_json.state }}",
+               "json_attributes_topic": f"{base}/state", "json_attributes_template": "{{ value_json.attributes | tojson }}",
+               "expire_after": 1800,
+               "device": {"identifiers": ["morning_train"], "name": "Morning Train",
+                          "manufacturer": "Trafikverket open data", "model": "Home Assistant app"}}
+        msgs.append((f"homeassistant/sensor/morning_train/{tr['key']}/config", json.dumps(cfg), True))
+    msgs.append((f"{base}/state", json.dumps({"state": state_, "attributes": attrs}), True))
+    return msgs
+
+
+def _core(method, path, body=None):
+    tok = os.environ.get("SUPERVISOR_TOKEN")
+    if not tok:
+        return
+    req = urllib.request.Request(f"http://supervisor/core/api/{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=10)
+
+
 def load_hist():
     try:
         h = json.load(open(HIST))
@@ -478,26 +757,55 @@ def history_view(key, usual=""):
     return rows
 
 
-def publish(tr, f):
-    tok = os.environ.get("SUPERVISOR_TOKEN")
-    if not tok:
-        return
-    body = {"state": f["status"] if f else "no_service", "attributes": {
-        "friendly_name": f"{tr['label']} train", "icon": "mdi:train",
+def sensor_attributes(tr, f):
+    st = state["trips"].get(tr["key"], {})
+    p = f and f.get("prediction")
+    dis = st.get("disruptions") or [] if f else []
+    acc = st.get("accuracy") or {}
+    return {
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
         "planned": f and f["planned"], "expected": f and f["expected"],
         "delay_minutes": f and f["delay"], "destination": f and f["to"],
+        "track": f and f.get("track"), "track_changed": bool(f and f.get("track_changed")),
+        "previous_track": f and f.get("previous_track"),
         "likely_late": bool(f and f.get("likely_late")),
-        "predicted_delay_minutes": (f and f.get("prediction") or {}).get("delay"),
-        "predicted_expected": (f and f.get("prediction") or {}).get("expected"),
-        "prediction_basis": (lambda p: p and f"{p['observed']:+d} min at {p['station']}, {p['stops_left']} stops away")(
-            f and f.get("prediction")),
-        "prediction_method": (f and f.get("prediction") or {}).get("method")}}
-    req = urllib.request.Request(f"http://supervisor/core/api/states/sensor.{tr['key']}_train",
-                                 data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+        "predicted_delay_minutes": (p or {}).get("delay"),
+        "predicted_expected": (p or {}).get("expected"),
+        "prediction_basis": p and T("basis", d=p["observed"], x=p["station"], n=p["stops_left"]),
+        "prediction_method": (p or {}).get("method"),
+        "prediction_accuracy": acc.get("app_within_2"), "prediction_accuracy_trips": acc.get("trips", 0),
+        "disruption": dis[0]["header"] if dis else None, "disruptions": dis}
+
+
+def publish(tr, f):
+    state_ = f["status"] if f else "no_service"
+    attrs = sensor_attributes(tr, f)
+    if MQTT_ON:
+        try:
+            broker = mqtt_broker()
+            if broker:
+                key = tr["key"]
+                if key not in _mqtt["cleaned"]:
+                    try:   # remove the old REST sensor so the MQTT entity can take its entity id
+                        _core("DELETE", f"states/sensor.{key}_train")
+                    except Exception:
+                        pass
+                    _mqtt["cleaned"].add(key)
+                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, key not in _mqtt["configured"]))
+                _mqtt["configured"].add(key)
+                if _mqtt["error"]:
+                    print("MQTT working again")
+                _mqtt["error"] = None
+                return
+        except Exception as e:
+            if str(e) != _mqtt["error"]:
+                print("MQTT publish failed:", e)
+            _mqtt["error"] = str(e)
+            if tr["key"] in _mqtt["configured"]:
+                return     # the MQTT entity exists; don't create a second sensor through the REST API
     try:
-        urllib.request.urlopen(req, timeout=10)
+        _core("POST", f"states/sensor.{tr['key']}_train",
+              {"state": state_, "attributes": {"friendly_name": T("sensor", x=tr["label"]), "icon": "mdi:train", **attrs}})
     except Exception as e:
         print("HA publish failed:", e)
 
@@ -511,6 +819,8 @@ def refresh(now):
         s = state["trips"][tr["key"]]
         try:
             trains = fetch(now.date(), tr)
+            mark_tracks(now.date(), trains)
+            settle_predictions(tr["key"], now.date(), trains)
             f = focus(trains, now, tr["usual"])
             route = None
             if f and f["status"] != "cancelled":
@@ -522,8 +832,16 @@ def refresh(now):
                 f["prediction"] = p
                 # "Likely late": our prediction says late before Trafikverket's own estimate does
                 f["likely_late"] = bool(p and not f["departed"] and p["delay"] >= THRESH and p["delay"] > f["delay"])
+                if p and not f["departed"] and p["stops_left"] >= 2:
+                    note_prediction(tr["key"], now.date(), f, p)
+            try:
+                stations = {x["sig"] for x in (route or {}).get("stops", [])} | {sig(tr["from"]), sig(tr["to"])}
+                dis = disruptions_for(stations, now)
+            except Exception as e:
+                print(tr["key"], "traffic messages failed:", e)
+                dis = s.get("disruptions") or []
             with lock:
-                s.update(trains=trains, route=route, error=None)
+                s.update(trains=trains, route=route, error=None, disruptions=dis, accuracy=accuracy(tr["key"], now.date()))
             if trains:
                 record(now.date(), tr["key"], trains)
             publish(tr, f)
@@ -571,7 +889,7 @@ class H(BaseHTTPRequestHandler):
                                         "label": tr["label"], "sub": tr["sub"], "from": tr["from"], "to": tr["to"],
                                         "window": [tr["start"], tr["end"]],
                                         "history": history_view(tr["key"], tr["usual"])}
-                data = {"trips": trips, "mode": "dayoff" if off else "workday", "day_label": label,
+                data = {"trips": trips, "mode": "dayoff" if off else "workday", "day_label": day_name(label), "lang": LANG,
                         "default": "to_uppsala" if off else ("morning" if now.hour < 12 else "evening"),
                         "now_min": now.hour * 60 + now.minute, "updated": state["updated"]}
             body, ctype = json.dumps(data).encode(), "application/json"

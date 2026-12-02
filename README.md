@@ -1,5 +1,7 @@
 # 🚆 Morning Train for Home Assistant
 
+[![Tests](https://github.com/Gorillawolf/haos_train/actions/workflows/tests.yml/badge.svg)](https://github.com/Gorillawolf/haos_train/actions/workflows/tests.yml)
+
 **Is my train on time?** A Home Assistant app that answers that question at a glance for your daily commute, using live data from [Trafikverket](https://data.trafikverket.se)'s open API. It's set up for **Storvreta, Uppsala and Gävle** out of the box, and works with any Swedish stations you configure.
 
 It shows when your train actually leaves, where along the line it is right now, and how punctual it has been. It also creates sensors, so Home Assistant can send a push notification when your train is late or cancelled.
@@ -33,9 +35,11 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Early delay prediction](#early-delay-prediction)
+- [Disruptions, track changes and Swedish](#disruptions-track-changes-and-swedish)
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Sensors](#sensors)
+- [MQTT entities](#mqtt-entities)
 - [Automations and dashboard cards](#automations-and-dashboard-cards)
 - [What the page shows](#what-the-page-shows)
 - [Weekends and public holidays](#weekends-and-public-holidays)
@@ -54,8 +58,12 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
 | **Early warning** | When the train is late at the stations before yours but Trafikverket still says on time, the app shows *Likely ~5 min late*. It learns from 30 days of history how each train usually develops. |
+| **Traffic disruptions** | Trafikverket's traffic messages for the stations on your route, such as *Signalfel mellan Hässleholm och Höör*, often before any train is late. |
+| **Track changes** | When your train moves to another track, the main card and the sensor say so. |
+| **Prediction accuracy** | Shows how often the early estimate was right, next to Trafikverket's own estimate at the same moment. |
+| **Swedish or English** | The whole page, sensor texts and holiday names in Swedish with `language: sv`. |
 | **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
-| **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time and minutes of delay. |
+| **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time, delay, track, disruptions and the app's estimate. Optionally as real MQTT entities with a device page. |
 | **Light and dark mode** | Follows your device's light or dark setting and works on a phone. |
 | **No extra accounts** | Only needs a free Trafikverket API key. Nothing is sent anywhere except Trafikverket and your own Home Assistant. |
 
@@ -124,7 +132,25 @@ The estimate then uses the first of these that has enough data:
 
 A train that is on time upstream is compared with what on-time trains usually end up as at your station. So a train that tends to lose time late in its route is still flagged.
 
-**Good to know.** Trafikverket doesn't document how far back it keeps history. The app's log shows a line like `backfill: {'days': 21, 'empty': 0, 'trips': 63, 'errors': 0}` with what it found. Set `history_days` to `0` to turn the backfill off. Learned trips stay in the app's private storage in Home Assistant and are never sent anywhere.
+**How accurate is it?** For every trip, the app remembers its last estimate made while the train was still 2 or more stops away, and what Trafikverket said at that same moment. When the train leaves, both are compared with the real departure. The **Prediction accuracy** card shows how often each was within ±2 minutes over the last 30 days.
+
+<img src="docs/images/accuracy.png" width="300" alt="Prediction accuracy card: this app 83%, Trafikverket at the same time 52%, over 23 trips">
+
+**Good to know.** Trafikverket only seems to keep about 5 days of history. The app's log shows a line like `backfill: {'days': 10, 'empty': 50, 'trips': 110, 'errors': 0}` with what it found. Everything the app learns is kept in its own storage, up to `learned_trips_max` trips per trip type (1000 by default, several months of mornings), so the history grows beyond what Trafikverket keeps. Set `history_days` to `0` to turn the backfill off. Learned trips stay in the app's private storage in Home Assistant and are never sent anywhere.
+
+<br clear="right"/>
+
+---
+
+## Disruptions, track changes and Swedish
+
+<img src="docs/images/swedish.png" width="300" align="right" alt="Swedish view: Försenat 9 min, Spårändrat: spår 4 (var 2), and a Trafikstörning card about a signal fault between Hässleholm and Höör">
+
+**Traffic disruptions.** The app reads Trafikverket's traffic messages for the counties your route runs through and keeps the ones that affect a station on it. Active ones appear in a red card under the main card, with Trafikverket's description and when it is expected to clear. The sensor gets them as `disruption` (the latest header) and `disruptions` (up to three). Turn this off with `disruptions: false`.
+
+**Track changes.** The app remembers the first track announced for each train. If it changes, or Trafikverket marks the departure as *Spårändrat*, the main card shows the new track highlighted with the old one next to it, and the sensor sets `track_changed`, `track` and `previous_track`.
+
+**Swedish.** Set `language: sv` and the page, the position texts (*Mellan Sösdala och Tjörnarp*), the estimate's basis (*+3 min vid Tierp, 4 stationer bort*), tab names and holiday names (*Julafton*) are in Swedish. The screenshot shows the simulated route in Swedish.
 
 <br clear="right"/>
 
@@ -174,6 +200,11 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `delay_threshold_minutes` | `2` | How many minutes late before a train counts as delayed. `5` matches the railways' own punctuality measure. |
 | `delay_growth_per_stop` | `0.5` | Extra minutes a late train is assumed to lose per remaining stop, used until the app has learned enough. |
 | `history_days` | `30` | Days of past trips to fetch from Trafikverket when the app starts, to learn from. `0` turns it off. |
+| `learned_trips_max` | `1000` | Learned trips kept per trip type (50 to 20000). Older ones are dropped first. |
+| `language` | `en` | `en` or `sv`. |
+| `disruptions` | `true` | Show Trafikverket's traffic messages for your route. |
+| `mqtt` | `false` | Publish the sensors as MQTT entities. See [MQTT entities](#mqtt-entities). |
+| `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | | Only for a broker that isn't Home Assistant's own Mosquitto app. Leave empty otherwise. |
 
 Station names must match Trafikverket's names exactly, for example `Uppsala C`, `Gävle C`, `Stockholm C`.
 
@@ -209,11 +240,30 @@ The app creates four sensors. Only the two that match the kind of day are active
 | `predicted_expected` | `07:17` | The app's estimated departure time |
 | `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on |
 | `prediction_method` | `same_train` | `same_train`, `station`, `per_stop`, `default` or `on_time` |
+| `prediction_accuracy` | `83` | % of early estimates within ±2 min over 30 days (empty until measured) |
+| `prediction_accuracy_trips` | `23` | How many trips that is based on |
+| `track` | `4` | Departure track |
+| `track_changed` | `true` | The track changed since it was first announced |
+| `previous_track` | `2` | The track before the change |
+| `disruption` | `Signalfel` | Header of the latest traffic message on your route, or empty |
+| `disruptions` | `[{header, description, start, expected_end, updated}]` | Up to three active traffic messages |
 
 The prediction attributes are empty once the train has left your station, or before it has reported anywhere.
 
 > [!NOTE]
 > The sensors are written by the app, so after a Home Assistant restart they are briefly missing until the app's next update (at most 10 minutes).
+
+---
+
+## MQTT entities
+
+By default the app writes its sensors straight into Home Assistant. That works, but those sensors disappear for a few minutes after a restart, can't be renamed or put in an area, and have no device page.
+
+With `mqtt: true` the app publishes them over MQTT instead, as a **Morning Train** device with four entities. They keep the same entity IDs (`sensor.morning_train` and so on), so dashboards and automations keep working. MQTT keeps the last value, so they're there right after a restart, and they turn *unavailable* if the app stops updating for 30 minutes.
+
+**Setup.** If you use the Mosquitto app (for example for Zigbee2MQTT), just set `mqtt: true` and restart Morning Train. The app gets the broker address and login from Home Assistant. For another broker, also fill in `mqtt_host`, `mqtt_port`, `mqtt_username` and `mqtt_password`.
+
+When it switches over, the app removes its old sensors first, so the MQTT entities can take the same IDs. If you still end up with `sensor.morning_train_2`, delete the old entity under *Settings → Entities* and rename the new one. If the broker can't be reached, the app falls back to the old way until MQTT works, and logs why.
 
 ---
 
@@ -225,11 +275,15 @@ Ready-to-use examples are in [`examples/`](examples).
 
 [`examples/train_delay_notification.yaml`](examples/train_delay_notification.yaml) sends a time-sensitive push to your phone on weekday mornings:
 
-- **⚠️ 07:12 försenat 9 min**, with the expected departure time
-- a new message if the delay changes by 2 minutes or more
+- **🔮 07:12 troligen ~5 min sen**: the early warning, while Trafikverket still says on time, with the basis (*+3 min vid Sösdala, 2 stationer bort*)
+- **⚠️ 07:12 försenat 9 min**, with the expected departure time, and again if the delay changes by 2 minutes or more
 - **❌ 07:12 är inställt** when cancelled
 - **✅ 07:12 går i tid igen** when it recovers
+- **🔀 07:12 går från spår 4** with the old track, when the track changes
+- **🚧 Trafikstörning: Signalfel** with Trafikverket's description, when a new traffic message affects your route
 - nothing at all on a normal morning, and nothing after the train has left
+
+Delay messages replace each other on the phone, so you see the latest, while track and disruption messages stay separate.
 
 To use it: create a new automation, choose **⋮ → Edit in YAML**, paste the file, and replace `notify.mobile_app_YOUR_PHONE` with your phone's notify service (find it under *Developer tools → Actions*). Change `mina_tag` to your own departure times.
 
@@ -254,6 +308,10 @@ Add it via **Edit dashboard → Add card → Manual** and paste the file.
 **Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Hässleholm*. Before the train reaches you, it also shows the last report and what the estimate is based on.
 
 **Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in with how late the train was there, your station is ringed and the destination is marked.
+
+**Traffic disruption.** A red card with Trafikverket's active messages for your route, when there are any.
+
+**Prediction accuracy.** How often the early estimate and Trafikverket's own estimate were within ±2 minutes.
 
 **Timeline.** Every departure in your window on one line, coloured by status. Your train is the larger dot.
 
@@ -290,6 +348,8 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | Sensors missing after a restart | Normal. They come back at the app's next update. |
 | The train marker seems stuck | The train is between two stops it doesn't stop at, or Trafikverket hasn't reported the latest station yet. |
 | *Likely ~N min late* but no delay later | The estimate is learned from history. It gets better as more days are learned; the method shown under the card tells you how much it knows. |
+| `sensor.morning_train_2` after turning on MQTT | The old sensor still held the ID. Delete it under *Settings → Entities* and rename the new one. |
+| Log says `MQTT publish failed` | The broker isn't reachable or refused the login. Check that the Mosquitto app runs, or the `mqtt_` options. The sensors keep working the old way meanwhile. |
 | Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:12`. |
 
 ---
@@ -304,9 +364,10 @@ haos_train/
 │   ├── Dockerfile           # python:3.12-alpine, no extra packages
 │   ├── app.py               # polling, Trafikverket queries, sensors, web server
 │   ├── web/index.html       # the sidebar page (plain HTML, CSS and JS)
-│   ├── tests/               # pytest suite with a fake Trafikverket API
+│   ├── tests/               # 77 tests with a fake Trafikverket API and a fake MQTT broker
 │   ├── DOCS.md              # shown on the app's Documentation tab
 │   └── CHANGELOG.md
+├── .github/workflows/       # runs the tests on GitHub on every push
 ├── examples/                # automation and dashboard card
 └── docs/images/             # screenshots for this page
 ```
@@ -320,6 +381,8 @@ cd morning_train
 pip install -r requirements-dev.txt && playwright install chromium
 python -m pytest -q tests/
 ```
+
+GitHub runs the same tests on every push, and the badge at the top shows the result.
 
 **Releasing an update.** Change the code, raise `version` in `morning_train/config.yaml`, add an entry to [`CHANGELOG.md`](morning_train/CHANGELOG.md), then commit and push. Home Assistant offers the update in the App store.
 

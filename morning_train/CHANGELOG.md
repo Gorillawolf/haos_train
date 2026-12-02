@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.0
+- **Traffic disruptions**: Trafikverket's traffic messages for the stations on your route, in a red card and as the `disruption` and `disruptions` sensor attributes. Option `disruptions`.
+- **Track changes**: the main card and the sensor (`track`, `track_changed`, `previous_track`) show when your train moves to another track.
+- **Prediction accuracy**: the app compares its early estimate (2+ stops away) and Trafikverket's estimate at the same moment with the real departure, and shows how often each was within ±2 minutes over 30 days. Sensor attributes `prediction_accuracy` and `prediction_accuracy_trips`.
+- **Swedish**: `language: sv` translates the page, position texts, sensor texts, tab and holiday names.
+- **Longer memory**: `learned_trips_max` (default 1000, was a fixed 400).
+- **MQTT entities** (opt-in, `mqtt: true`): a *Morning Train* device with real entities that keep the same IDs, survive restarts and can be renamed. Uses the Mosquitto app automatically. State and attributes are sent in one message, so automations never see a new state with old attributes.
+- Example automation: early-warning, track-change and disruption notifications.
+- Tests run on GitHub on every push. 77 tests, including a fake MQTT broker.
+- Dropped the deprecated `armv7` platform.
+
 ## 1.5.1
 - Includes the 1.3.1 fixes, which 1.4.0 and 1.5.0 didn't have: weekend tabs named after your stations, and timeline labels that don't overlap.
 - The "Usually X–Y min" range no longer breaks across lines.

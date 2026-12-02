@@ -58,76 +58,129 @@ h2{font-size:15px;font-weight:600;color:var(--mute);margin:0 0 16px}
 .banner{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin-bottom:12px;color:var(--mute);font-size:14px;text-align:center}.banner b{color:var(--ink)}
 details{border-top:1px solid var(--line);margin-top:6px;padding-top:8px}
 summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600;padding:4px 0}
+.alert{border-left:6px solid var(--bad)}.alert h2{color:var(--bad)}
+.alert .msg+.msg{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.alert b{display:block;font-size:16px}.alert p{margin:4px 0 0;color:var(--ink);font-size:14px;white-space:pre-line}
+.alert small{display:block;margin-top:4px;color:var(--mute);font-size:12px}
+.trk{display:inline-block;background:var(--late);color:#fff;font-weight:650;font-size:13px;border-radius:8px;padding:1px 8px;margin-left:4px}
+.acc{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center;font-size:15px}
+.acc .bar{grid-column:1/-1;height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:-2px 0 6px}
+.acc .bar i{display:block;height:100%;background:var(--ok)}.acc .bar.tv i{background:var(--none)}
+.acc b{font-variant-numeric:tabular-nums}
 .err{color:var(--bad);font-size:14px}
 </style></head><body><main id="app"></main>
 <script>
 const $=document.getElementById('app');
-const L={on_time:'On time',delayed:'Delayed',cancelled:'Cancelled'};
+const I18N={
+ en:{on_time:'On time',delayed:'Delayed',cancelled:'Cancelled',cant:'Can’t reach Trafikverket',none:'No trains found',
+  nothing:'Nothing departs between {a} and {b}.',where:'Where is the train?',mine:'Your station',dest:'Destination',
+  allday:'all-day departures',timeline:'{x} timeline',all:'All departures',next:'Next departures',nomore:'No more trains today.',
+  later:'Later today ({n})',earlier:'Earlier today ({n})',lastdays:'Last {n} days',today:'Today',updated:'Updated {x}',
+  to:'{p} to {x}',track:'track {x}',departed:'departed',likely:'Likely ~{n} min late',delayedn:'Delayed {n} min',
+  last:'Last report:',latex:'<b>+{n} min</b> at {x}',ontimex:'<b>on time</b> at {x}',away:'{n} stop{s} away.',
+  same_train:'This train usually ends up {v} here when it looks like this at {x} ({n} days).',
+  station:'Based on {n} trips past {x}.',per_stop:'About +{r} min per stop, learned from {n} trips.',
+  default:'Assuming +{r} min per stop (still learning).',usually:'Usually {a}–{b} min.',
+  still:'Trafikverket still says {v}.',ontime:'on time',plus:'+{n} min',lik:'likely ~{x}',likp:'likely +{n} min',
+  noresp:'Add-on not responding.',disr:'Traffic disruption',upd:'Updated {x}',clear:'Expected to clear {x}',
+  moved:'Track changed',was:'was {x}',acc:'Prediction accuracy',accsub:'Last {d} days, {n} trips: how often the estimate made 2+ stops away was within ±2 min.',
+  app:'This app',tv:'Trafikverket at the same time',avg:'Average error {a} min (Trafikverket {b} min).',accnone:'Not measured yet. Results appear after the first trips with an early estimate.'},
+ sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
+  nothing:'Inga avgångar mellan {a} och {b}.',where:'Var är tåget?',mine:'Din station',dest:'Slutstation',
+  allday:'avgångar hela dagen',timeline:'Tidslinje {x}',all:'Alla avgångar',next:'Nästa avgångar',nomore:'Inga fler tåg idag.',
+  later:'Senare idag ({n})',earlier:'Tidigare idag ({n})',lastdays:'Senaste {n} dagarna',today:'Idag',updated:'Uppdaterad {x}',
+  to:'{p} mot {x}',track:'spår {x}',departed:'avgått',likely:'Troligen ~{n} min sen',delayedn:'Försenat {n} min',
+  last:'Senaste rapport:',latex:'<b>+{n} min</b> vid {x}',ontimex:'<b>i tid</b> vid {x}',away:'{n} {s} bort.',
+  same_train:'Det här tåget brukar bli {v} här när det ser ut så här vid {x} ({n} dagar).',
+  station:'Baserat på {n} resor förbi {x}.',per_stop:'Cirka +{r} min per station, inlärt från {n} resor.',
+  default:'Antar +{r} min per station (lär sig fortfarande).',usually:'Brukar vara {a}–{b} min.',
+  still:'Trafikverket säger fortfarande {v}.',ontime:'i tid',plus:'+{n} min',lik:'troligen ~{x}',likp:'troligen +{n} min',
+  noresp:'Appen svarar inte.',disr:'Trafikstörning',upd:'Uppdaterad {x}',clear:'Väntas vara åtgärdat {x}',
+  moved:'Spårändrat',was:'var {x}',acc:'Träffsäkerhet',accsub:'Senaste {d} dagarna, {n} resor: hur ofta uppskattningen 2+ stationer före var inom ±2 min.',
+  app:'Den här appen',tv:'Trafikverket vid samma tid',avg:'Snittfel {a} min (Trafikverket {b} min).',accnone:'Inte mätt än. Resultat visas efter de första resorna med en tidig uppskattning.'}};
+let LANG='en';
+const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
+const L=k=>tx(k);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mins=s=>{const[a,b]=s.split(':');return +a*60+ +b};
+const stops=n=>LANG==='sv'?(n===1?'station':'stationer'):(n===1?'':'s');
 const TRAIN='<div class="train"><svg viewBox="0 0 24 24"><path d="M6 3h12a2 2 0 012 2v10a3 3 0 01-3 3l2 3h-2l-2-3H9l-2 3H5l2-3a3 3 0 01-3-3V5a2 2 0 012-2zm0 2v6h12V5H6zm2 9a1.2 1.2 0 100 2.4A1.2 1.2 0 008 14zm8 0a1.2 1.2 0 100 2.4 1.2 1.2 0 000-2.4z"/></svg></div>';
 const gap=(on,done)=>`<div class="gap${done?' done':''}"><div class="rail">${on?TRAIN:''}</div><span></span><span></span></div>`;
 function routeCard(r,tint){
   const p=r.position,st=r.stops;let h=p.kind==='before'?gap(true,false):'';
   st.forEach((s,i)=>{
     const here=(p.kind==='at'||p.kind==='arrived')&&p.index===i;
-    const badge=s.obs!=null?(s.obs>=1?`<small class="lt">+${s.obs} min</small>`:`<small class="ok">on time</small>`)
-      :(s.pred&&s.pred!==s.time?`<small class="pr">likely ~${s.pred}</small>`:'');
-    h+=`<div class="stop ${s.state}${s.mine?' mine':''}"><div class="rail">${here?TRAIN:'<i class="node"></i>'}</div><div class="sname">${esc(s.name)}${s.mine?'<small>Your station</small>':s.dest?'<small>Destination</small>':''}</div><div class="stime${s.late>=2?' late':''}">${s.time}${badge}</div></div>`;
+    const badge=s.obs!=null?(s.obs>=1?`<small class="lt">${tx('plus',{n:s.obs})}</small>`:`<small class="ok">${tx('ontime')}</small>`)
+      :(s.pred&&s.pred!==s.time?`<small class="pr">${tx('lik',{x:s.pred})}</small>`:'');
+    h+=`<div class="stop ${s.state}${s.mine?' mine':''}"><div class="rail">${here?TRAIN:'<i class="node"></i>'}</div><div class="sname">${esc(s.name)}${s.mine?`<small>${tx('mine')}</small>`:s.dest?`<small>${tx('dest')}</small>`:''}</div><div class="stime${s.late>=2?' late':''}">${s.time}${badge}</div></div>`;
     if(i<st.length-1)h+=gap(p.kind==='between'&&p.index===i,s.done_after);
   });
-  return `<div class="card" style="--tint:var(${tint})"><h2>Where is the train?</h2><div class="where">${esc(p.label)}</div><div class="sub">${esc(p.sub||'')}&nbsp;</div>${h}</div>`;
+  return `<div class="card" style="--tint:var(${tint})"><h2>${tx('where')}</h2><div class="where">${esc(p.label)}</div><div class="sub">${esc(p.sub||'')}&nbsp;</div>${h}</div>`;
+}
+function alertCard(list){
+  if(!list||!list.length)return '';
+  return `<div class="card alert"><h2>⚠ ${tx('disr')}</h2>${list.map(m=>`<div class="msg"><b>${esc(m.header)}</b>${m.description?`<p>${esc(m.description)}</p>`:''}<small>${[m.updated?tx('upd',{x:esc(m.updated)}):'',m.expected_end?tx('clear',{x:esc(m.expected_end)}):''].filter(Boolean).join(' · ')}</small></div>`).join('')}</div>`;
+}
+function accCard(a){
+  if(!a)return '';
+  if(!a.trips)return `<div class="card"><h2>${tx('acc')}</h2><div class="meta" style="margin:0">${tx('accnone')}</div></div>`;
+  return `<div class="card"><h2>${tx('acc')}</h2><div class="acc">
+    <span>${tx('app')}</span><b>${a.app_within_2}%</b><div class="bar"><i style="width:${a.app_within_2}%"></i></div>
+    <span>${tx('tv')}</span><b>${a.tv_within_2}%</b><div class="bar tv"><i style="width:${a.tv_within_2}%"></i></div></div>
+    <div class="meta">${tx('accsub',{d:a.days,n:a.trips})} ${tx('avg',{a:a.app_avg_error,b:a.tv_avg_error})}</div></div>`;
 }
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
-const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${esc(x.product)} to ${esc(x.to)}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?'likely +'+x.prediction.delay+' min':x.status==='delayed'?'+'+x.delay+' min':L[x.status]}</span></div>`;
+const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
 function render(d){
-  LAST=d;const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
+  LAST=d;LANG=I18N[d.lang]?d.lang:'en';document.documentElement.lang=LANG;
+  const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
   const key=d.trips[SEL]?SEL:d.default,T=d.trips[key],f=T.focus,[s,e]=T.window.map(mins);
-  let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · all-day departures</div>`:'';
+  let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · ${tx('allday')}</div>`:'';
   h+=`<div class="tabs">${keys.map(k=>{const t=d.trips[k];return `<button class="${k===key?'on':''}" onclick="pick('${k}')">${esc(t.label)}<small>${esc(t.sub)}</small></button>`}).join('')}</div>`;
-  const route=`<div class="route">${esc(T.from)} to ${esc(T.to)}</div>`;
-  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?'Can’t reach Trafikverket':'No trains found'}</div><div class="meta">${T.error?esc(T.error):`Nothing departs between ${T.window[0]} and ${T.window[1]}.`}</div></div>`}
+  const route=`<div class="route">${esc(T.from)} – ${esc(T.to)}</div>`;
+  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?tx('cant'):tx('none')}</div><div class="meta">${T.error?esc(T.error):tx('nothing',{a:T.window[0],b:T.window[1]})}</div></div>`+alertCard(T.disruptions)}
   else{
     const p=f.prediction,likely=f.likely_late&&p;
     const tint=likely?'--late':{on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
-    const txt=likely?`Likely ~${p.delay} min late`:f.status==='delayed'?`Delayed ${f.delay} min`:L[f.status];
+    const txt=likely?tx('likely',{n:p.delay}):f.status==='delayed'?tx('delayedn',{n:f.delay}):L(f.status);
     const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
       :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
     let basis='';
     if(p&&!f.departed){
-      const at=p.observed>=1?`<b>+${p.observed} min</b> at ${esc(p.station)}`:`<b>on time</b> at ${esc(p.station)}`;
+      const at=p.observed>=1?tx('latex',{n:p.observed,x:esc(p.station)}):tx('ontimex',{x:esc(p.station)});
       const n=p.samples,stn=esc(p.station);
-      const how={same_train:`This train usually ends up ${p.delay>=1?'+'+p.delay+' min':'on time'} here when it looks like this at ${stn} (${n} days).`,
-        station:`Based on ${n} trips past ${stn}.`,
-        per_stop:`About +${p.per_stop} min per stop, learned from ${n} trips.`,
-        default:`Assuming +${p.per_stop} min per stop (still learning).`}[p.method]||'';
-      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">Usually ${p.range[0]}–${p.range[1]} min.</span>`:'';
-      basis=`<div class="basis">Last report: ${at}, ${p.stops_left} stop${p.stops_left!==1?'s':''} away.`+
-        `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>Trafikverket still says ${f.delay>=1?'+'+f.delay+' min':'on time'}.`:''}</div>`;
+      const how={same_train:tx('same_train',{v:p.delay>=1?'+'+p.delay+' min':tx('ontime'),x:stn,n}),
+        station:tx('station',{n,x:stn}),per_stop:tx('per_stop',{r:p.per_stop,n}),default:tx('default',{r:p.per_stop})}[p.method]||'';
+      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
+      basis=`<div class="basis">${tx('last')} ${at}, ${tx('away',{n:p.stops_left,s:stops(p.stops_left)})}`+
+        `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
     }
+    const trk=f.track?(f.track_changed?` · <span class="trk">${tx('moved')}: ${tx('track',{x:esc(f.track)})}</span>${f.previous_track?` (${tx('was',{x:esc(f.previous_track)})})`:''}`:` · ${tx('track',{x:esc(f.track)})}`):'';
     h+=`<div class="card hero" style="--tint:var(${tint})">${route}
     <div class="big">${big}</div>
     <div class="status">${txt}</div>
-    <div class="meta">${esc(f.product)} to ${esc(f.to)}${f.track?` · track ${esc(f.track)}`:''}${f.departed?' · departed':''}</div>
+    <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}</div>
     ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${basis}</div>`;
+    h+=alertCard(T.disruptions);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
       const dots=T.trains.map(x=>{const p=pos(x),me=x.id===f.id,show=me||(p-lastL>=12&&Math.abs(p-fp)>=12);if(show&&!me)lastL=p;
         return `<div class="dot ${x.likely_late?'delayed':x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
-      h+=`<div class="card"><h2>${esc(T.label)} timeline</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
-      h+=`<div class="card"><h2>All departures</h2>${T.trains.map(rowH).join('')}</div>`;
+      h+=`<div class="card"><h2>${tx('timeline',{x:esc(T.label)})}</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
+      h+=`<div class="card"><h2>${tx('all')}</h2>${T.trains.map(rowH).join('')}</div>`;
     }else{
       const gone=x=>x.departed||mins(x.planned)+x.delay<d.now_min-1;
       const up=T.trains.filter(x=>!gone(x)),past=T.trains.filter(gone),soon=up.slice(0,8),later=up.slice(8);
-      h+=`<div class="card"><h2>Next departures</h2>${soon.length?soon.map(rowH).join(''):'<div class="meta">No more trains today.</div>'}${later.length?`<details><summary>Later today (${later.length})</summary>${later.map(rowH).join('')}</details>`:''}${past.length?`<details><summary>Earlier today (${past.length})</summary>${past.map(rowH).join('')}</details>`:''}</div>`;
+      h+=`<div class="card"><h2>${tx('next')}</h2>${soon.length?soon.map(rowH).join(''):`<div class="meta">${tx('nomore')}</div>`}${later.length?`<details><summary>${tx('later',{n:later.length})}</summary>${later.map(rowH).join('')}</details>`:''}${past.length?`<details><summary>${tx('earlier',{n:past.length})}</summary>${past.map(rowH).join('')}</details>`:''}</div>`;
     }
   }
-  if(T.history.length)h+=`<div class="card"><h2>${T.history.length>1?'Last '+T.history.length+' days':'Today'} · ${esc(T.label)}</h2><div class="hist">${T.history.map(x=>`<div class="h ${x.status}" title="${esc(x.date)}: ${esc(L[x.status]||'')} ${x.delay?x.delay+' min':''}">${x.date.slice(8)}</div>`).join('')}</div></div>`;
-  if(d.updated)h+=`<div class="route" style="text-align:center">Updated ${d.updated}</div>`;
+  h+=accCard(T.accuracy);
+  if(T.history.length)h+=`<div class="card"><h2>${T.history.length>1?tx('lastdays',{n:T.history.length}):tx('today')} · ${esc(T.label)}</h2><div class="hist">${T.history.map(x=>`<div class="h ${x.status}" title="${esc(x.date)}: ${esc(I18N[LANG][x.status]||'')} ${x.delay?x.delay+' min':''}">${x.date.slice(8)}</div>`).join('')}</div></div>`;
+  if(d.updated)h+=`<div class="route" style="text-align:center">${tx('updated',{x:d.updated})}</div>`;
   $.innerHTML=h;
 }
-async function go(){try{render(await (await fetch('api/status')).json())}catch(x){$.innerHTML='<div class="card err">Add-on not responding.</div>'}}
+async function go(){try{render(await (await fetch('api/status')).json())}catch(x){$.innerHTML=`<div class="card err">${tx('noresp')}</div>`}}
 go();setInterval(go,30000);
 </script></body></html>
