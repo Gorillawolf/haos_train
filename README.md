@@ -1,17 +1,28 @@
 # 🚆 Morning Train for Home Assistant
 
-**Is my train on time?** A Home Assistant app that answers that question at a glance for the commute between **Storvreta, Uppsala and Gävle**, using live data from [Trafikverket](https://data.trafikverket.se)'s open API.
+**Is my train on time?** A Home Assistant app that answers that question at a glance for your daily commute, using live data from [Trafikverket](https://data.trafikverket.se)'s open API. It's set up for **Storvreta, Uppsala and Gävle** out of the box, and works with any Swedish stations you configure.
 
 It shows when your train actually leaves, where along the line it is right now, and how punctual it has been. It also creates sensors, so Home Assistant can send a push notification when your train is late or cancelled.
 
 <p align="center">
-  <img src="docs/images/morning.png" width="260" alt="Morning view: the 07:45 is 6 minutes late and the train is between Örbyhus and Skyttorp">
+  <img src="docs/images/morning.png" width="260" alt="Weekday morning: the 07:12 Pågatåg from Höör is 9 minutes late after a signal fault, and the train is between Sösdala and Tjörnarp">
   &nbsp;
-  <img src="docs/images/evening.png" width="260" alt="Evening view in dark mode: the 17:21 to Gävle is on time">
+  <img src="docs/images/evening.png" width="260" alt="Weekday evening in dark mode: the 17:23 to Hässleholm C is cancelled because of a vehicle fault">
   &nbsp;
-  <img src="docs/images/weekend.png" width="260" alt="Saturday view: all-day departures toward Uppsala">
+  <img src="docs/images/weekend.png" width="260" alt="Saturday: all-day departures toward Malmö, the 13:42 is 4 minutes late and the train is at Tjörnarp">
 </p>
-<p align="center"><sub>Weekday morning (late train) · weekday evening (dark mode) · Saturday all-day view. Screenshots use sample data.</sub></p>
+<p align="center"><sub>A late morning train · a cancelled evening train (dark mode) · the Saturday all-day view.<br>Screenshots show a <b>simulated</b> commute from Höör to Malmö C and Hässleholm C, to show how the app presents delays. Any station pair works.</sub></p>
+
+
+### How a delay looks
+
+The screenshots follow one simulated morning. The 07:12 Pågatåg from Kristianstad picks up an 8-minute delay at a signal fault in Hässleholm, before it reaches Höör:
+
+1. **Main card.** The time you actually leave, **07:21**, is shown large in amber. The timetabled **07:12** is struck through next to it, with *Delayed 9 min* and Trafikverket's own note, *Signalfel vid Hässleholm*.
+2. **Where is the train?** Stations the train has passed are filled in, and their times turn amber when it was late there. The train marker sits *between Sösdala and Tjörnarp*, two stops before Höör. The remaining stops show their new estimated times, so you can see when you'll arrive in Malmö.
+3. **Timeline and list.** The 07:12 is the large amber dot. The 07:42 is cancelled and shown in red. The 07:27 Öresundståg to København H is listed too, because it stops in Malmö C on the way.
+4. **Cancelled.** In the evening the 17:23 is cancelled. The card turns red and shows *Cancelled* with Trafikverket's reason, *Inställt på grund av fordonsfel*. The list shows that the next train, the 17:53, is running 4 minutes late.
+5. **Sensors and notifications.** Meanwhile `sensor.morning_train` reads `delayed` with `delay_minutes: 9`, and the example automation sends **⚠️ 07:12 försenat 9 min**.
 
 ---
 
@@ -36,7 +47,7 @@ It shows when your train actually leaves, where along the line it is right now, 
 |---|---|
 | **On time or late, at a glance** | A big departure time in green, amber or red. When the train is late, the new time is shown with the planned time struck through. |
 | **Where is the train?** | A live line diagram of the stations before yours, with a marker on the last station the train reported from. |
-| **Your trains, not just the next one** | Set one or more usual departures (for example `07:15,07:45`). The app follows the first one that hasn't left yet. |
+| **Your trains, not just the next one** | Set one or more usual departures (for example `06:42,07:12`). The app follows the first one that hasn't left yet. |
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
 | **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
@@ -96,7 +107,7 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 ### 3. Configure and start
 
 1. Open the **Configuration** tab and paste your key into `api_key`.
-2. Optionally set `usual_departure`, for example `07:15,07:45`.
+2. Optionally set `usual_departure`, for example `06:42,07:12`.
 3. Click **Save**, then go to the **Info** tab, switch on **Show in sidebar** and click **Start**.
 4. Open **Morning Train** in the sidebar.
 
@@ -111,7 +122,7 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `to_station` | `Uppsala C` | Destination of the morning trip, and of the all-day "To Uppsala" view. |
 | `window_start` | `06:30` | Start of the morning window. |
 | `window_end` | `08:00` | End of the morning window. |
-| `usual_departure` | | Your morning train or trains, comma-separated: `07:45` or `07:15,07:45`. |
+| `usual_departure` | | Your morning train or trains, comma-separated: `07:12` or `06:42,07:12`. |
 | `evening_to_station` | `Gävle C` | Destination of the evening trip, and of the all-day "To Gävle" view. |
 | `evening_start` | `16:00` | Start of the evening window. |
 | `evening_end` | `21:00` | End of the evening window. |
@@ -122,7 +133,7 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 
 Station names must match Trafikverket's names exactly, for example `Uppsala C`, `Gävle C`, `Stockholm C`.
 
-**Several usual departures.** With `07:15,07:45`, the app follows the 07:15 until it has left, then switches to the 07:45. The history shows the worse of the two each day.
+**Several usual departures.** With `06:42,07:12`, the app follows the 06:42 until it has left, then switches to the 07:12. The history shows the worse of the two each day.
 
 ---
 
@@ -143,12 +154,12 @@ The app creates four sensors. Only the two that match the kind of day are active
 
 | Attribute | Example | Meaning |
 |---|---|---|
-| `planned` | `07:45` | Timetabled departure from your station |
-| `expected` | `07:51` | Actual or estimated departure |
+| `planned` | `07:12` | Timetabled departure from your station |
+| `expected` | `07:21` | Actual or estimated departure |
 | `delay_minutes` | `6` | Minutes late |
 | `destination` | `Uppsala C` | The train's final destination |
 | `from`, `to` | `Storvreta`, `Uppsala C` | The trip this sensor follows |
-| `usual_departures` | `["07:15", "07:45"]` | Your configured trains |
+| `usual_departures` | `["06:42", "07:12"]` | Your configured trains |
 
 > [!NOTE]
 > The sensors are written by the app, so after a Home Assistant restart they are briefly missing until the app's next update (at most 10 minutes).
@@ -163,10 +174,10 @@ Ready-to-use examples are in [`examples/`](examples).
 
 [`examples/train_delay_notification.yaml`](examples/train_delay_notification.yaml) sends a time-sensitive push to your phone on weekday mornings:
 
-- **⚠️ 07:45 försenat 6 min**, with the expected departure time
+- **⚠️ 07:12 försenat 9 min**, with the expected departure time
 - a new message if the delay changes by 2 minutes or more
-- **❌ 07:45 är inställt** when cancelled
-- **✅ 07:45 går i tid igen** when it recovers
+- **❌ 07:12 är inställt** when cancelled
+- **✅ 07:12 går i tid igen** when it recovers
 - nothing at all on a normal morning, and nothing after the train has left
 
 To use it: create a new automation, choose **⋮ → Edit in YAML**, paste the file, and replace `notify.mobile_app_YOUR_PHONE` with your phone's notify service (find it under *Developer tools → Actions*). Change `mina_tag` to your own departure times.
@@ -177,8 +188,8 @@ To use it: create a new automation, choose **⋮ → Edit in YAML**, paste the f
 
 ```
 Storvreta → Uppsala C
-07:45 ⚠️ Försenat 6 min
-Beräknad avgång 07:51
+07:12 ⚠️ Försenat 9 min
+Beräknad avgång 07:21
 ```
 
 Add it via **Edit dashboard → Add card → Manual** and paste the file.
@@ -187,9 +198,9 @@ Add it via **Edit dashboard → Add card → Manual** and paste the file.
 
 ## What the page shows
 
-<img src="docs/images/timeline-history.png" width="300" align="right" alt="Morning timeline, departure list and 14-day history">
+<img src="docs/images/timeline-history.png" width="300" align="right" alt="Morning timeline, departure list with a cancelled train, and 14-day history">
 
-**Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Tierp*.
+**Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Hässleholm*.
 
 **Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in, times turn amber when that stop was late, your station is ringed and the destination is marked.
 
@@ -227,7 +238,7 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | *No trains found* | A station name doesn't match Trafikverket's spelling, or no trains run in your window. |
 | Sensors missing after a restart | Normal. They come back at the app's next update. |
 | The train marker seems stuck | The train is between two stops it doesn't stop at, or Trafikverket hasn't reported the latest station yet. |
-| Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:45`. |
+| Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:12`. |
 
 ---
 

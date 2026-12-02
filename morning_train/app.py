@@ -25,10 +25,17 @@ WORK_TRIPS = [
      "start": opt("evening_start", "16:00"), "end": opt("evening_end", "21:00"),
      "usual": opt("evening_usual_departure"), "before": 3},
 ]
+
+
+def short(station):
+    """'Uppsala C' -> 'Uppsala', for tab names."""
+    return station[:-2] if station.endswith(" C") else station
+
+
 OFF_TRIPS = [
-    {"key": "to_uppsala", "label": "To Uppsala", "sub": "all day", "from": FROM, "to": UP,
+    {"key": "to_uppsala", "label": f"To {short(UP)}", "sub": "all day", "from": FROM, "to": UP,
      "start": OFF_S, "end": OFF_E, "usual": "", "before": 7},
-    {"key": "to_gavle", "label": "To Gävle", "sub": "all day", "from": FROM, "to": GAV,
+    {"key": "to_gavle", "label": f"To {short(GAV)}", "sub": "all day", "from": FROM, "to": GAV,
      "start": OFF_S, "end": OFF_E, "usual": "", "before": 3},
 ]
 TRIPS = WORK_TRIPS + OFF_TRIPS
@@ -247,7 +254,7 @@ def usual_list(usual):
 
 
 def focus(trains, now, usual=""):
-    """The train to show. With several usual departures (e.g. "07:15,07:45"),
+    """The train to show. With several usual departures (e.g. "06:42,07:12"),
     follow the first of them that hasn't left yet; after the last has left, keep showing it."""
     if not trains:
         return None

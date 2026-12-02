@@ -1,7 +1,11 @@
 # Changelog
 
+## 1.3.1
+- Weekend and holiday tabs are named after your configured destinations instead of always "To Uppsala" and "To Gävle".
+- Timeline labels no longer overlap when trains run close together. Your own train's time is always shown; hover a dot for the others.
+
 ## 1.3.0
-- `usual_departure` accepts several times, e.g. `07:15,07:45`. The app follows the first that hasn't left yet.
+- `usual_departure` accepts several times, e.g. `06:42,07:12`. The app follows the first that hasn't left yet.
 - Sensors expose a `usual_departures` attribute.
 
 ## 1.2.0

@@ -1,14 +1,14 @@
 alias: "Morgontåg: notis vid försening"
 description: >-
-  Skickar en notis till din telefon när ditt morgontåg (07:15 eller 07:45)
+  Skickar en notis till din telefon när ditt morgontåg (06:42 eller 07:12)
   från Storvreta mot Uppsala är försenat, inställt eller blir i tid igen.
-  Bevakar först 07:15 och, när det har gått, 07:45. Bara vardagar och före avgång.
+  Bevakar först 06:42 och, när det har gått, 07:12. Bara vardagar och före avgång.
 mode: queued
 triggers:
   - trigger: state
     entity_id: sensor.morning_train
 variables:
-  mina_tag: ["07:15", "07:45"]
+  mina_tag: ["06:42", "07:12"]
   ny: "{{ trigger.to_state.state if trigger.to_state else 'unknown' }}"
   ny_planned: "{{ trigger.to_state.attributes.get('planned') if trigger.to_state else none }}"
   ny_delay: "{{ (trigger.to_state.attributes.get('delay_minutes') or 0) | int(0) if trigger.to_state else 0 }}"

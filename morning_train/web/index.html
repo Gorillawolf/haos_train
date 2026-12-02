@@ -92,7 +92,9 @@ function render(d){
     ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}</div>`;
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     if(!dayoff){
-      const dots=T.trains.map(x=>`<div class="dot ${x.status}${x.id===f.id?' now':''}" style="left:${(mins(x.planned)-s)/(e-s)*100}%"><span>${x.planned}</span></div>`).join('');
+      const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
+      const dots=T.trains.map(x=>{const p=pos(x),me=x.id===f.id,show=me||(p-lastL>=12&&Math.abs(p-fp)>=12);if(show&&!me)lastL=p;
+        return `<div class="dot ${x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
       h+=`<div class="card"><h2>${esc(T.label)} timeline</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
       h+=`<div class="card"><h2>All departures</h2>${T.trains.map(rowH).join('')}</div>`;
     }else{
