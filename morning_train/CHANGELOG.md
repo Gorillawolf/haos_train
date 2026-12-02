@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.1
+- Includes the 1.3.1 fixes, which 1.4.0 and 1.5.0 didn't have: weekend tabs named after your stations, and timeline labels that don't overlap.
+- The "Usually X–Y min" range no longer breaks across lines.
+- Tests for both fixes.
+
+## 1.5.0
+- The prediction learns: every finished trip is remembered, and the last `history_days` days (default 30) are fetched from Trafikverket at start-up, then yesterday once a day after 03:00.
+- Prediction methods in order: same train, same station, per stop, default.
+- Trains that are on time upstream but usually lose time later are flagged too.
+- New option `history_days`.
+- Test suite with a fake Trafikverket API (`tests/`).
+
+## 1.4.0
+- Early delay prediction from the actual times at the stations before yours. The main card shows *Likely ~N min late* with the basis, and "Where is the train?" shows the delay at each passed station.
+- New sensor attributes `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`. The sensor state still follows Trafikverket.
+- New option `delay_growth_per_stop`.
+
 ## 1.3.1
 - Weekend and holiday tabs are named after your configured destinations instead of always "To Uppsala" and "To Gävle".
 - Timeline labels no longer overlap when trains run close together. Your own train's time is always shown; hover a dot for the others.

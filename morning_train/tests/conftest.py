@@ -1,0 +1,113 @@
+"""Test helpers: a fake Trafikverket API and a fresh copy of the app for every test."""
+import importlib.util
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+TZ = ZoneInfo("Europe/Stockholm")
+ADDON = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Southbound Upptåget, Gävle -> Uppsala, through Storvreta
+STATIONS = {"Gävle C": "Gä", "Skutskär": "Sk", "Älvkarleby": "Äk", "Tierp": "Tp", "Örbyhus": "Öb",
+            "Vattholma": "Vhm", "Skyttorp": "Sko", "Storvreta": "Sva", "Uppsala C": "U"}
+SOUTH = [("Gä", "06:30"), ("Sk", "06:42"), ("Äk", "06:48"), ("Tp", "07:00"), ("Öb", "07:07"),
+         ("Vhm", "07:12"), ("Sko", "07:16"), ("Sva", "07:20"), ("U", "07:30")]
+
+
+def at(day, hm, add=0):
+    h, m = map(int, hm.split(":"))
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=TZ) + timedelta(minutes=add)
+
+
+def shift(seq, minutes):
+    """The same stops, `minutes` later (for building several trains on one line)."""
+    out = []
+    for loc, hm in seq:
+        h, m = map(int, hm.split(":"))
+        tot = h * 60 + m + minutes
+        out.append((loc, f"{tot // 60:02d}:{tot % 60:02d}"))
+    return out
+
+
+class FakeTrafikverket:
+    """Answers the XML queries the app sends, from an in-memory list of announcements."""
+
+    def __init__(self):
+        self.ann = []
+        self.calls = 0
+        self.fail = False
+
+    def train(self, ident, day, seq=SOUTH, actual=None, est=None, dest="U", canceled=False, product="Upptåget"):
+        """Add one train. actual/est: {station: minutes late} for TimeAtLocation / EstimatedTimeAtLocation."""
+        actual, est = actual or {}, est or {}
+        for i, (loc, hm) in enumerate(seq):
+            for act in ("Ankomst", "Avgang"):
+                if (i == 0 and act == "Ankomst") or (i == len(seq) - 1 and act == "Avgang"):
+                    continue
+                x = {"AdvertisedTrainIdent": str(ident), "LocationSignature": loc, "ActivityType": act,
+                     "AdvertisedTimeAtLocation": at(day, hm).isoformat(), "Advertised": True,
+                     "ToLocation": [{"LocationName": dest}], "ProductInformation": [{"Description": product}]}
+                if canceled:
+                    x["Canceled"] = True
+                if loc in actual:
+                    x["TimeAtLocation"] = at(day, hm, actual[loc]).isoformat()
+                if loc in est:
+                    x["EstimatedTimeAtLocation"] = at(day, hm, est[loc]).isoformat()
+                self.ann.append(x)
+
+    def query(self, xml):
+        self.calls += 1
+        if self.fail:
+            raise OSError("network down")
+        if 'objecttype="TrainStation"' in xml:
+            names = re.findall(r'name="AdvertisedLocationName" value="([^"]+)"', xml)
+            sigs = re.findall(r'name="LocationSignature" value="([^"]+)"', xml)
+            rows = [{"AdvertisedLocationName": n, "LocationSignature": s} for n, s in STATIONS.items()
+                    if n in names or s in sigs]
+            return {"TrainStation": rows}
+        eq = dict(re.findall(r'<EQ name="(\w+)" value="([^"]*)"/>', xml))
+        gte = re.search(r'<GTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)
+        lte = re.search(r'<LTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)
+        lo = datetime.fromisoformat(gte.group(1)) if gte else None
+        hi = datetime.fromisoformat(lte.group(1)) if lte else None
+        out = []
+        for x in self.ann:
+            if any(k in ("ActivityType", "LocationSignature", "AdvertisedTrainIdent") and str(x.get(k)) != v
+                   for k, v in eq.items()):
+                continue
+            adv = datetime.fromisoformat(x["AdvertisedTimeAtLocation"])
+            if (lo and adv < lo) or (hi and adv > hi):
+                continue
+            out.append(x)
+        out.sort(key=lambda x: x["AdvertisedTimeAtLocation"])
+        return {"TrainAnnouncement": out}
+
+
+@pytest.fixture
+def fake():
+    return FakeTrafikverket()
+
+
+@pytest.fixture
+def make_app(tmp_path, monkeypatch, fake):
+    """make_app(**options) -> a freshly imported app module wired to the fake API and a temp data folder."""
+
+    def _make(**options):
+        opts = {"api_key": "test", "from_station": "Storvreta", "history_days": 0, **options}
+        (tmp_path / "options.json").write_text(json.dumps(opts))
+        monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("WEB_DIR", os.path.join(ADDON, "web"))
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+        spec = importlib.util.spec_from_file_location("train_app", os.path.join(ADDON, "app.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["train_app"] = mod
+        spec.loader.exec_module(mod)
+        mod.query = fake.query
+        return mod
+
+    return _make

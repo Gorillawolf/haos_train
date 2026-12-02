@@ -4,3 +4,4 @@ __pycache__/
 options.json
 history.json
 .env
+.pytest_cache/

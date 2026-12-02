@@ -41,7 +41,11 @@ h2{font-size:15px;font-weight:600;color:var(--mute);margin:0 0 16px}
 .stop.mine .node{width:20px;height:20px;box-shadow:0 0 0 3px var(--card),0 0 0 5px var(--ink)}
 .stop.passed .sname,.stop.passed .stime{color:var(--mute)}
 .sname{font-weight:600}.sname small{display:block;font-weight:500;color:var(--mute);font-size:12px}
-.stime{font-weight:600}.stime.late{color:var(--late)}
+.stime{font-weight:600;text-align:right}.stime.late{color:var(--late)}
+.stime small{display:block;font-size:11px;font-weight:650;line-height:1.1}
+.stime small.lt{color:var(--late)}.stime small.ok{color:var(--ok)}.stime small.pr{color:var(--late);font-style:italic}
+.basis{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+.basis b{color:var(--ink)}
 .train{position:relative;z-index:2;width:30px;height:30px;border-radius:50%;background:var(--tint);display:grid;place-items:center;box-shadow:0 0 0 4px var(--card)}
 .train svg{width:18px;height:18px;fill:#fff}
 .train:after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--tint);animation:p 2s ease-out infinite}
@@ -67,14 +71,16 @@ function routeCard(r,tint){
   const p=r.position,st=r.stops;let h=p.kind==='before'?gap(true,false):'';
   st.forEach((s,i)=>{
     const here=(p.kind==='at'||p.kind==='arrived')&&p.index===i;
-    h+=`<div class="stop ${s.state}${s.mine?' mine':''}"><div class="rail">${here?TRAIN:'<i class="node"></i>'}</div><div class="sname">${esc(s.name)}${s.mine?'<small>Your station</small>':s.dest?'<small>Destination</small>':''}</div><div class="stime${s.late>=2?' late':''}">${s.time}</div></div>`;
+    const badge=s.obs!=null?(s.obs>=1?`<small class="lt">+${s.obs} min</small>`:`<small class="ok">on time</small>`)
+      :(s.pred&&s.pred!==s.time?`<small class="pr">likely ~${s.pred}</small>`:'');
+    h+=`<div class="stop ${s.state}${s.mine?' mine':''}"><div class="rail">${here?TRAIN:'<i class="node"></i>'}</div><div class="sname">${esc(s.name)}${s.mine?'<small>Your station</small>':s.dest?'<small>Destination</small>':''}</div><div class="stime${s.late>=2?' late':''}">${s.time}${badge}</div></div>`;
     if(i<st.length-1)h+=gap(p.kind==='between'&&p.index===i,s.done_after);
   });
   return `<div class="card" style="--tint:var(${tint})"><h2>Where is the train?</h2><div class="where">${esc(p.label)}</div><div class="sub">${esc(p.sub||'')}&nbsp;</div>${h}</div>`;
 }
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
-const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${esc(x.product)} to ${esc(x.to)}</span><span class="pill ${x.status}">${x.status==='delayed'?'+'+x.delay+' min':L[x.status]}</span></div>`;
+const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${esc(x.product)} to ${esc(x.to)}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?'likely +'+x.prediction.delay+' min':x.status==='delayed'?'+'+x.delay+' min':L[x.status]}</span></div>`;
 function render(d){
   LAST=d;const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
   const key=d.trips[SEL]?SEL:d.default,T=d.trips[key],f=T.focus,[s,e]=T.window.map(mins);
@@ -83,18 +89,33 @@ function render(d){
   const route=`<div class="route">${esc(T.from)} to ${esc(T.to)}</div>`;
   if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?'Can’t reach Trafikverket':'No trains found'}</div><div class="meta">${T.error?esc(T.error):`Nothing departs between ${T.window[0]} and ${T.window[1]}.`}</div></div>`}
   else{
-    const tint={on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
-    const txt=f.status==='delayed'?`Delayed ${f.delay} min`:L[f.status];
+    const p=f.prediction,likely=f.likely_late&&p;
+    const tint=likely?'--late':{on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
+    const txt=likely?`Likely ~${p.delay} min late`:f.status==='delayed'?`Delayed ${f.delay} min`:L[f.status];
+    const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
+      :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
+    let basis='';
+    if(p&&!f.departed){
+      const at=p.observed>=1?`<b>+${p.observed} min</b> at ${esc(p.station)}`:`<b>on time</b> at ${esc(p.station)}`;
+      const n=p.samples,stn=esc(p.station);
+      const how={same_train:`This train usually ends up ${p.delay>=1?'+'+p.delay+' min':'on time'} here when it looks like this at ${stn} (${n} days).`,
+        station:`Based on ${n} trips past ${stn}.`,
+        per_stop:`About +${p.per_stop} min per stop, learned from ${n} trips.`,
+        default:`Assuming +${p.per_stop} min per stop (still learning).`}[p.method]||'';
+      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">Usually ${p.range[0]}–${p.range[1]} min.</span>`:'';
+      basis=`<div class="basis">Last report: ${at}, ${p.stops_left} stop${p.stops_left!==1?'s':''} away.`+
+        `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>Trafikverket still says ${f.delay>=1?'+'+f.delay+' min':'on time'}.`:''}</div>`;
+    }
     h+=`<div class="card hero" style="--tint:var(${tint})">${route}
-    <div class="big">${f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned}</div>
+    <div class="big">${big}</div>
     <div class="status">${txt}</div>
     <div class="meta">${esc(f.product)} to ${esc(f.to)}${f.track?` · track ${esc(f.track)}`:''}${f.departed?' · departed':''}</div>
-    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}</div>`;
+    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${basis}</div>`;
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
       const dots=T.trains.map(x=>{const p=pos(x),me=x.id===f.id,show=me||(p-lastL>=12&&Math.abs(p-fp)>=12);if(show&&!me)lastL=p;
-        return `<div class="dot ${x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
+        return `<div class="dot ${x.likely_late?'delayed':x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
       h+=`<div class="card"><h2>${esc(T.label)} timeline</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
       h+=`<div class="card"><h2>All departures</h2>${T.trains.map(rowH).join('')}</div>`;
     }else{

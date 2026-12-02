@@ -18,11 +18,13 @@ It shows when your train actually leaves, where along the line it is right now, 
 
 The screenshots follow one simulated morning. The 07:12 Pågatåg from Kristianstad picks up an 8-minute delay at a signal fault in Hässleholm, before it reaches Höör:
 
-1. **Main card.** The time you actually leave, **07:21**, is shown large in amber. The timetabled **07:12** is struck through next to it, with *Delayed 9 min* and Trafikverket's own note, *Signalfel vid Hässleholm*.
-2. **Where is the train?** Stations the train has passed are filled in, and their times turn amber when it was late there. The train marker sits *between Sösdala and Tjörnarp*, two stops before Höör. The remaining stops show their new estimated times, so you can see when you'll arrive in Malmö.
+1. **Main card.** The time you actually leave, **07:21**, is shown large in amber. The timetabled **07:12** is struck through next to it, with *Delayed 9 min* and Trafikverket's own note, *Signalfel vid Hässleholm*. Underneath, the app shows what the estimate is based on: the last report (*+9 min at Sösdala, 2 stops away*) and how this train usually ends up from there.
+2. **Where is the train?** Stations the train has passed are filled in, each with how late it was there (*+1 min*, *+2 min*, *+8 min*), so you can see where the delay started. The train marker sits *between Sösdala and Tjörnarp*, two stops before Höör. The remaining stops show their new estimated times, so you can see when you'll arrive in Malmö.
 3. **Timeline and list.** The 07:12 is the large amber dot. The 07:42 is cancelled and shown in red. The 07:27 Öresundståg to København H is listed too, because it stops in Malmö C on the way.
 4. **Cancelled.** In the evening the 17:23 is cancelled. The card turns red and shows *Cancelled* with Trafikverket's reason, *Inställt på grund av fordonsfel*. The list shows that the next train, the 17:53, is running 4 minutes late.
 5. **Sensors and notifications.** Meanwhile `sensor.morning_train` reads `delayed` with `delay_minutes: 9`, and the example automation sends **⚠️ 07:12 försenat 9 min**.
+
+It can also warn you **before Trafikverket does**. See [Early delay prediction](#early-delay-prediction).
 
 ---
 
@@ -30,6 +32,7 @@ The screenshots follow one simulated morning. The 07:12 Pågatåg from Kristians
 
 - [Features](#features)
 - [How it works](#how-it-works)
+- [Early delay prediction](#early-delay-prediction)
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Sensors](#sensors)
@@ -50,6 +53,7 @@ The screenshots follow one simulated morning. The 07:12 Pågatåg from Kristians
 | **Your trains, not just the next one** | Set one or more usual departures (for example `06:42,07:12`). The app follows the first one that hasn't left yet. |
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
+| **Early warning** | When the train is late at the stations before yours but Trafikverket still says on time, the app shows *Likely ~5 min late*. It learns from 30 days of history how each train usually develops. |
 | **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
 | **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time and minutes of delay. |
 | **Light and dark mode** | Follows your device's light or dark setting and works on a phone. |
@@ -67,10 +71,13 @@ flowchart LR
         PAGE["Sidebar page<br/>Morning Train"]
         SENS["sensor.morning_train<br/>sensor.evening_train<br/>sensor.to_uppsala_train<br/>sensor.to_gavle_train"]
         AUTO["Your automations<br/>e.g. push notification"]
+        LEARN[("Learned trips<br/>/data/history.json")]
     end
     PHONE["📱 Phone"]
 
     TV -- "departures, delays,<br/>stops along the route" --> APP
+    TV -- "last 30 days<br/>(once a day)" --> LEARN
+    LEARN <--> APP
     APP --> PAGE
     APP --> SENS
     SENS --> AUTO --> PHONE
@@ -80,11 +87,46 @@ flowchart LR
 2. **Delay.** For each train it compares the planned departure with the actual time (if it has left) or the estimated time. A train is *delayed* when that difference reaches `delay_threshold_minutes` (2 by default), and *cancelled* when Trafikverket marks it so.
 3. **Your train.** The main card shows your usual departure if you set one, otherwise the next train that hasn't left yet.
 4. **Position.** For that train the app fetches every stop on today's journey and finds the last station with a recorded arrival or departure time. That is where the marker goes.
-5. **Sensors.** The result is written to Home Assistant as sensors after every update.
+5. **Prediction.** From the delays at the stations before yours, and what similar trips did before, the app estimates how late the train will be when it reaches you. See [Early delay prediction](#early-delay-prediction).
+6. **Sensors.** The result is written to Home Assistant as sensors after every update.
 
 **How often it updates.** Every minute from 30 minutes before your window starts until 30 minutes after it ends, and every 10 minutes otherwise. That is a light load on Trafikverket's API.
 
 **Limits to know about.** The position only changes at stations where the train is scheduled to stop, and Trafikverket reports times shortly after the fact, so the marker can lag a minute or two. This is timetable data, not GPS.
+
+---
+
+## Early delay prediction
+
+<img src="docs/images/prediction.png" width="300" align="right" alt="The 07:12 is +3 min at Sösdala two stops away. Trafikverket still says on time, but the app shows Likely ~5 min late, ~07:17, based on 12 days of history">
+
+Trafikverket often updates the delay for your own station late, sometimes only a few minutes before departure. The trains report their actual times at every station along the way, though. The app uses those reports to tell you early.
+
+**What you see** (screenshot on the right, simulated):
+
+- **The main card** says *Likely ~5 min late* and shows **~07:17** when the train is late upstream but Trafikverket still says on time. It explains why: *Last report: +3 min at Sösdala, 2 stops away*, how this train usually ends up from there, and once there is enough history a typical range, *Usually 4–7 min*. It ends with *Trafikverket still says on time*, so you know it's the app's estimate.
+- **Where is the train?** shows *+N min* or *on time* at every station passed, and *likely ~07:17* at your station.
+- **The departure list and timeline** mark the train amber with *likely +5 min*.
+- **The sensor state still follows Trafikverket**, so existing automations behave exactly as before. The estimate is in extra attributes: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis` and `prediction_method`. See [Sensors](#sensors).
+
+### How it learns
+
+Every finished trip is remembered: the delay at each of the 8 stops before your station, and the delay actually seen at your station. When the app starts, it also **replays the last 30 days from Trafikverket's API** (`history_days`), and after 03:00 each night it fetches the previous day. Each day is only fetched once.
+
+The estimate then uses the first of these that has enough data:
+
+| | Method | What it uses |
+|---|---|---|
+| 1 | **Same train** | How this train number, which runs the same timetable every day, usually ends up at your station when it looks like this at the station it was last seen at. Needs 4 days. |
+| 2 | **Same station** | All learned trips past that station. |
+| 3 | **Per stop** | The average extra minutes per stop over all late trips. |
+| 4 | **Default** | `delay_growth_per_stop` (0.5 min) for each stop left, until the app has learned more. |
+
+A train that is on time upstream is compared with what on-time trains usually end up as at your station. So a train that tends to lose time late in its route is still flagged.
+
+**Good to know.** Trafikverket doesn't document how far back it keeps history. The app's log shows a line like `backfill: {'days': 21, 'empty': 0, 'trips': 63, 'errors': 0}` with what it found. Set `history_days` to `0` to turn the backfill off. Learned trips stay in the app's private storage in Home Assistant and are never sent anywhere.
+
+<br clear="right"/>
 
 ---
 
@@ -130,6 +172,8 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `dayoff_start` | `00:00` | Start of the all-day window on weekends and holidays. |
 | `dayoff_end` | `23:59` | End of the all-day window. |
 | `delay_threshold_minutes` | `2` | How many minutes late before a train counts as delayed. `5` matches the railways' own punctuality measure. |
+| `delay_growth_per_stop` | `0.5` | Extra minutes a late train is assumed to lose per remaining stop, used until the app has learned enough. |
+| `history_days` | `30` | Days of past trips to fetch from Trafikverket when the app starts, to learn from. `0` turns it off. |
 
 Station names must match Trafikverket's names exactly, for example `Uppsala C`, `Gävle C`, `Stockholm C`.
 
@@ -156,10 +200,17 @@ The app creates four sensors. Only the two that match the kind of day are active
 |---|---|---|
 | `planned` | `07:12` | Timetabled departure from your station |
 | `expected` | `07:21` | Actual or estimated departure |
-| `delay_minutes` | `6` | Minutes late |
+| `delay_minutes` | `9` | Minutes late, according to Trafikverket |
 | `destination` | `Uppsala C` | The train's final destination |
 | `from`, `to` | `Storvreta`, `Uppsala C` | The trip this sensor follows |
 | `usual_departures` | `["06:42", "07:12"]` | Your configured trains |
+| `likely_late` | `true` | The app predicts a delay that Trafikverket doesn't show yet |
+| `predicted_delay_minutes` | `5` | The app's estimate of the delay at your station |
+| `predicted_expected` | `07:17` | The app's estimated departure time |
+| `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on |
+| `prediction_method` | `same_train` | `same_train`, `station`, `per_stop`, `default` or `on_time` |
+
+The prediction attributes are empty once the train has left your station, or before it has reported anywhere.
 
 > [!NOTE]
 > The sensors are written by the app, so after a Home Assistant restart they are briefly missing until the app's next update (at most 10 minutes).
@@ -200,9 +251,9 @@ Add it via **Edit dashboard → Add card → Manual** and paste the file.
 
 <img src="docs/images/timeline-history.png" width="300" align="right" alt="Morning timeline, departure list with a cancelled train, and 14-day history">
 
-**Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Hässleholm*.
+**Main card.** Your train's departure time, its status, the train type, the track and any disruption note from Trafikverket, such as *Signalfel vid Hässleholm*. Before the train reaches you, it also shows the last report and what the estimate is based on.
 
-**Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in, times turn amber when that stop was late, your station is ringed and the destination is marked.
+**Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in with how late the train was there, your station is ringed and the destination is marked.
 
 **Timeline.** Every departure in your window on one line, coloured by status. Your train is the larger dot.
 
@@ -238,6 +289,7 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | *No trains found* | A station name doesn't match Trafikverket's spelling, or no trains run in your window. |
 | Sensors missing after a restart | Normal. They come back at the app's next update. |
 | The train marker seems stuck | The train is between two stops it doesn't stop at, or Trafikverket hasn't reported the latest station yet. |
+| *Likely ~N min late* but no delay later | The estimate is learned from history. It gets better as more days are learned; the method shown under the card tells you how much it knows. |
 | Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:12`. |
 
 ---
@@ -252,13 +304,22 @@ haos_train/
 │   ├── Dockerfile           # python:3.12-alpine, no extra packages
 │   ├── app.py               # polling, Trafikverket queries, sensors, web server
 │   ├── web/index.html       # the sidebar page (plain HTML, CSS and JS)
+│   ├── tests/               # pytest suite with a fake Trafikverket API
 │   ├── DOCS.md              # shown on the app's Documentation tab
 │   └── CHANGELOG.md
 ├── examples/                # automation and dashboard card
 └── docs/images/             # screenshots for this page
 ```
 
-The app uses only the Python standard library. It serves the page through Home Assistant ingress on port 8099 and keeps its history in `/data/history.json`.
+The app uses only the Python standard library. It serves the page through Home Assistant ingress on port 8099 and keeps its history and learned trips in `/data/history.json`.
+
+**Running the tests.** The tests use a fake Trafikverket API, so they run offline and never need a key. Playwright is optional; without it the web page tests are skipped.
+
+```
+cd morning_train
+pip install -r requirements-dev.txt && playwright install chromium
+python -m pytest -q tests/
+```
 
 **Releasing an update.** Change the code, raise `version` in `morning_train/config.yaml`, add an entry to [`CHANGELOG.md`](morning_train/CHANGELOG.md), then commit and push. Home Assistant offers the update in the App store.
 

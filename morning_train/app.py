@@ -5,10 +5,20 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 TZ = ZoneInfo("Europe/Stockholm")
 API = "https://api.trafikinfo.trafikverket.se/v2/data.json"
-HIST = "/data/history.json"
-O = json.load(open("/data/options.json"))
+DATA = os.environ.get("DATA_DIR", "/data")
+WEB = os.environ.get("WEB_DIR", "/app/web")
+HIST = os.path.join(DATA, "history.json")
+O = json.load(open(os.path.join(DATA, "options.json")))
 KEY, FROM = O["api_key"], O["from_station"]
 THRESH = int(O.get("delay_threshold_minutes", 2))
+# Extra minutes a late train typically loses per remaining stop. Used until enough history has been learned.
+GROWTH_DEFAULT = float(O.get("delay_growth_per_stop", 0.5) or 0)
+HISTORY_DAYS = int(O.get("history_days", 30) or 0)  # days of Trafikverket history to learn from (0 = off)
+MIN_SAMPLES = 4      # trips needed before a learned pattern is trusted
+RANGE_SAMPLES = 6    # trips needed before a "usually X-Y min" range is shown
+LOOKBACK_STOPS = 8   # how many stops before mine to learn from
+MAX_TRIPS = 400      # learned trips kept per trip type
+HIST_LOCK = threading.RLock()
 
 
 def opt(k, d=""):
@@ -125,6 +135,20 @@ def t(s):
     return datetime.fromisoformat(s).astimezone(TZ) if s else None
 
 
+def mins_between(a, b):
+    return round((a - b).total_seconds() / 60)
+
+
+def observed(stop):
+    """(signed delay in minutes, actual time) from the latest actual report at a stop, or (None, None)."""
+    for kind in ("Avgang", "Ankomst"):
+        x = stop.get(kind)
+        if x and x.get("TimeAtLocation"):
+            act = t(x["TimeAtLocation"])
+            return mins_between(act, t(x["AdvertisedTimeAtLocation"])), act
+    return None, None
+
+
 def fetch(day, tr):
     a = datetime.combine(day, hm(tr["start"]), TZ).isoformat()
     b = datetime.combine(day, hm(tr["end"]), TZ).isoformat()
@@ -163,7 +187,8 @@ def fetch(day, tr):
     return out
 
 
-def route_for(ident, day, tr):
+def route_raw(ident, day):
+    """(order, stops) for one train on one day: stations in timetable order and {sig: {ActivityType: announcement}}."""
     a = datetime.combine(day, dtime(0, 0), TZ)
     b = a + timedelta(days=1, hours=4)
     fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in (
@@ -180,6 +205,89 @@ def route_for(ident, day, tr):
             stops[loc] = {}
             order.append(loc)
         stops[loc][x["ActivityType"]] = x
+    return order, stops
+
+
+def trip_record(order, stops, frm, ident, day):
+    """What happened on a finished trip: final delay at my station and the delay seen at each stop before it."""
+    if frm not in order:
+        return None
+    fs = stops[frm]
+    if not (fs.get("Avgang") or {}).get("TimeAtLocation"):
+        return None
+    final, _ = observed(fs)
+    i = order.index(frm)
+    up = {}
+    for j in range(max(0, i - LOOKBACK_STOPS), i):
+        o, _ = observed(stops[order[j]])
+        if o is not None:
+            up[order[j]] = [o, i - j]
+    if not up:
+        return None
+    return {"id": str(ident), "date": day.isoformat(), "final": final, "up": up}
+
+
+def median(v):
+    s = sorted(v)
+    m = len(s) // 2
+    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2
+
+
+def quantile(v, q):
+    s = sorted(v)
+    pos = (len(s) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+def predict(key, ident, station, obs, n, recs=None):
+    """Predicted delay (minutes) at my station, given delay `obs` seen at `station`, `n` stops before it.
+
+    In order of preference:
+      same_train  this train number's own history past this station (it runs the same timetable every day)
+      station     every learned trip past this station
+      per_stop    average growth per stop over all late trips, times the stops left
+      default     delay_growth_per_stop from the settings, times the stops left
+    A train that is on time upstream is predicted from what on-time trains usually end up as at my station."""
+    recs = trips_learned(key) if recs is None else recs
+    late = obs >= 1
+    base = max(0, obs)
+
+    def outcomes(rs):
+        out = []
+        for r in rs:
+            u = r["up"].get(station)
+            if not u or (u[0] >= 1) != late:
+                continue
+            fin = max(0, r["final"])
+            out.append(base + fin - max(0, u[0]) if late else fin)
+        return out
+
+    for method, vals in (("same_train", outcomes([r for r in recs if r["id"] == str(ident)])),
+                         ("station", outcomes(recs))):
+        if len(vals) >= MIN_SAMPLES:
+            rng = None
+            if len(vals) >= RANGE_SAMPLES:
+                rng = [max(0, round(quantile(vals, .25))), max(0, round(quantile(vals, .75)))]
+            return {"delay": max(0, round(median(vals))), "method": method, "samples": len(vals),
+                    "range": rng, "per_stop": None}
+    if not late:
+        return {"delay": 0, "method": "on_time", "samples": 0, "range": None, "per_stop": None}
+    rates = []
+    for r in recs:
+        rr = [(max(0, r["final"]) - u[0]) / u[1] for u in r["up"].values() if u[0] >= 1 and u[1] > 0]
+        if rr:
+            rates.append(sum(rr) / len(rr))
+    if len(rates) >= MIN_SAMPLES:
+        g, method, cnt = min(3.0, max(0.0, median(rates))), "per_stop", len(rates)
+    else:
+        g, method, cnt = GROWTH_DEFAULT, "default", 0
+    return {"delay": round(base + g * n), "method": method, "samples": cnt, "range": None, "per_stop": round(g, 1)}
+
+
+def route_for(ident, day, tr):
+    order, stops = route_raw(ident, day)
     frm, to = sig(tr["from"]), sig(tr["to"])
     if frm not in order:
         return None
@@ -200,8 +308,10 @@ def route_for(ident, day, tr):
         est = t(ref.get("EstimatedTimeAtLocation"))
         shown = dep_act or arr_act or est or planned
         state_ = "passed" if (dep_act if dep else arr_act) else ("current" if arr_act else "upcoming")
+        obs, _ = observed(stops[loc])
         items.append({"name": nm[loc], "time": shown.strftime("%H:%M"), "state": state_,
-                      "late": max(0, round((shown - planned).total_seconds() / 60)),
+                      "late": max(0, mins_between(shown, planned)),
+                      "obs": obs, "planned": planned.strftime("%H:%M"), "pred": None,
                       "mine": loc == frm, "dest": loc == to, "done_after": False})
     for i in range(len(items) - 1):
         items[i]["done_after"] = items[i + 1]["state"] != "upcoming"
@@ -226,7 +336,94 @@ def route_for(ident, day, tr):
     elif last_all >= 0 and last_all == i_from and pos["kind"] == "at":
         sub = f"At {tr['from']} now"
     pos["sub"] = sub
-    return {"id": ident, "stops": items, "position": pos}
+
+    # Prediction: carry the latest delay seen before my station forward, using what history says happens next
+    prediction = None
+    fs = stops[frm]
+    frm_planned = t((fs.get("Avgang") or fs.get("Ankomst"))["AdvertisedTimeAtLocation"])
+    left_mine = bool((fs.get("Avgang") or {}).get("TimeAtLocation"))
+    if 0 <= last_all < i_from and not left_mine:
+        st = order[last_all]
+        obs, _ = observed(stops[st])
+        if obs is not None:
+            n = i_from - last_all
+            p = predict(tr["key"], ident, st, obs, n)
+            prediction = {"station": name_of([st])[st], "observed": obs, "stops_left": n, **p,
+                          "expected": (frm_planned + timedelta(minutes=p["delay"])).strftime("%H:%M")}
+            for it in items:
+                if it["mine"]:
+                    it["pred"] = prediction["expected"]
+
+    # Learning: once the train has left my station, remember how the trip went
+    if left_mine:
+        rec = trip_record(order, stops, frm, ident, day)
+        if rec:
+            save_trip(tr["key"], rec)
+
+    return {"id": ident, "stops": items, "position": pos, "prediction": prediction}
+
+
+def save_hist(h):
+    tmp = HIST + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(h, fh)
+    os.replace(tmp, HIST)
+
+
+def save_trip(key, rec):
+    """Store a learned trip. Returns False if it was already known."""
+    with HIST_LOCK:
+        h = load_hist()
+        g = h.setdefault("_trips", {}).setdefault(key, {})
+        sid = f"{rec['date']}:{rec['id']}"
+        if sid in g:
+            return False
+        g[sid] = rec
+        for k in sorted(g)[:-MAX_TRIPS]:
+            del g[k]
+        save_hist(h)
+        return True
+
+
+def trips_learned(key):
+    return list(load_hist().get("_trips", {}).get(key, {}).values())
+
+
+def backfill(today, days=None, pause=0.5):
+    """Learn from Trafikverket's history: replay the last `days` days of my trips. Each day is only fetched once."""
+    days = HISTORY_DAYS if days is None else days
+    stats = {"days": 0, "empty": 0, "trips": 0, "errors": 0}
+    for back in range(1, days + 1):
+        d = today - timedelta(days=back)
+        for tr in trips_for(d):
+            dk = f"{tr['key']}:{d.isoformat()}"
+            if dk in load_hist().get("_backfilled", {}):
+                continue
+            try:
+                trains = fetch(d, tr)
+                frm = sig(tr["from"])
+                for x in trains:
+                    if x["status"] == "cancelled":
+                        continue
+                    order, stops = route_raw(x["id"], d)
+                    rec = trip_record(order, stops, frm, x["id"], d)
+                    if rec and save_trip(tr["key"], rec):
+                        stats["trips"] += 1
+                    if pause:
+                        time.sleep(pause)
+                stats["days" if trains else "empty"] += 1
+                with HIST_LOCK:
+                    h = load_hist()
+                    b = h.setdefault("_backfilled", {})
+                    b[dk] = len(trains)
+                    for k in sorted(b, key=lambda k: k.split(":")[-1])[:-1000]:
+                        del b[k]
+                    save_hist(h)
+            except Exception as e:
+                stats["errors"] += 1
+                print("backfill", dk, "failed:", e)
+    print("backfill:", stats)
+    return stats
 
 
 def load_hist():
@@ -240,13 +437,16 @@ def load_hist():
 
 
 def record(day, key, trains):
-    h = load_hist()
-    h.setdefault(key, {})[day.isoformat()] = {
-        x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"]} for x in trains}
-    for k in h:
-        for d in sorted(h[k])[:-60]:
-            del h[k][d]
-    json.dump(h, open(HIST, "w"))
+    with HIST_LOCK:
+        h = load_hist()
+        h.setdefault(key, {})[day.isoformat()] = {
+            x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"]} for x in trains}
+        for k in h:
+            if k.startswith("_"):
+                continue
+            for d in sorted(h[k])[:-60]:
+                del h[k][d]
+        save_hist(h)
 
 
 def usual_list(usual):
@@ -286,7 +486,13 @@ def publish(tr, f):
         "friendly_name": f"{tr['label']} train", "icon": "mdi:train",
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
         "planned": f and f["planned"], "expected": f and f["expected"],
-        "delay_minutes": f and f["delay"], "destination": f and f["to"]}}
+        "delay_minutes": f and f["delay"], "destination": f and f["to"],
+        "likely_late": bool(f and f.get("likely_late")),
+        "predicted_delay_minutes": (f and f.get("prediction") or {}).get("delay"),
+        "predicted_expected": (f and f.get("prediction") or {}).get("expected"),
+        "prediction_basis": (lambda p: p and f"{p['observed']:+d} min at {p['station']}, {p['stops_left']} stops away")(
+            f and f.get("prediction")),
+        "prediction_method": (f and f.get("prediction") or {}).get("method")}}
     req = urllib.request.Request(f"http://supervisor/core/api/states/sensor.{tr['key']}_train",
                                  data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
@@ -312,6 +518,10 @@ def refresh(now):
                     route = route_for(f["id"], now.date(), tr)
                 except Exception as e:
                     print(tr["key"], "route failed:", e)
+                p = route and route.get("prediction")
+                f["prediction"] = p
+                # "Likely late": our prediction says late before Trafikverket's own estimate does
+                f["likely_late"] = bool(p and not f["departed"] and p["delay"] >= THRESH and p["delay"] > f["delay"])
             with lock:
                 s.update(trains=trains, route=route, error=None)
             if trains:
@@ -335,8 +545,12 @@ def active(now):
 
 
 def poll():
+    last_backfill = None
     while True:
         now = datetime.now(TZ)
+        if HISTORY_DAYS and last_backfill != now.date() and (last_backfill is None or now.hour >= 3):
+            last_backfill = now.date()
+            threading.Thread(target=backfill, args=(now.date(),), daemon=True).start()
         refresh(now)
         time.sleep(60 if active(now) else 600)
 
@@ -362,7 +576,7 @@ class H(BaseHTTPRequestHandler):
                         "now_min": now.hour * 60 + now.minute, "updated": state["updated"]}
             body, ctype = json.dumps(data).encode(), "application/json"
         else:
-            body, ctype = open("/app/web/index.html", "rb").read(), "text/html; charset=utf-8"
+            body, ctype = open(os.path.join(WEB, "index.html"), "rb").read(), "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")

@@ -1,5 +1,5 @@
 name: "Morning Train"
-version: "1.3.1"
+version: "1.5.1"
 slug: morning_train
 description: "Is my Storvreta → Uppsala train on time? Live from Trafikverket."
 url: "https://github.com/Gorillawolf/haos_train"
@@ -24,6 +24,8 @@ options:
   dayoff_start: "00:00"
   dayoff_end: "23:59"
   delay_threshold_minutes: 2
+  delay_growth_per_stop: 0.5
+  history_days: 30
 schema:
   api_key: password
   from_station: str
@@ -38,3 +40,5 @@ schema:
   dayoff_start: str
   dayoff_end: str
   delay_threshold_minutes: int
+  delay_growth_per_stop: float
+  history_days: int
