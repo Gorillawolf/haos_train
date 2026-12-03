@@ -442,3 +442,14 @@ def _original_query(app):
     ns = dict(app.__dict__)
     exec(compile(src[start:end], "app.py", "exec"), ns)
     return types.FunctionType(ns["query"].__code__, ns)
+
+
+def test_warning_disappears_soon_after_its_expected_end(make_app, fake):
+    """Real case, 3 Dec 2026: an Arlanda power fault expected fixed at 04:00 must not still warn a morning commuter."""
+    app = make_app()
+    fake.message("Gävle-Arlanda-Stockholm", ["Sva", "U"], at(D, "02:00") - timedelta(days=1), expected_end=at(D, "04:00"),
+                 updated=at(D, "03:00") - timedelta(days=1))
+    app.sig("Storvreta")
+    assert [x["header"] for x in app.disruptions_for({"Sva"}, at(D, "04:20"))] == ["Gävle-Arlanda-Stockholm"]
+    app._msg_cache["key"] = None
+    assert app.disruptions_for({"Sva"}, at(D, "04:31")) == []

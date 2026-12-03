@@ -516,12 +516,13 @@ def _latest(times):
     return max(times) if times else None
 
 
-ENDED_GRACE = timedelta(hours=3)
+ENDED_GRACE = timedelta(minutes=30)
 
 
 def _event_ended(ev, impacts, now):
     """Trafikverket keeps some events ongoing long after they ended. A published end time decides; otherwise an event
-    whose expected end passed more than 3 hours ago without any later update counts as over."""
+    whose expected end passed more than 30 minutes ago without any later update counts as over. (A fault that runs
+    late gets an updated forecast, which keeps it showing; a stale warning on a normal morning is worse.)"""
     end = t(ev.get("EndDateTime"))
     if end:
         return end <= now

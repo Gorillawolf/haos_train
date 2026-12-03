@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.2
+- A disruption whose expected end has passed now disappears after 30 minutes if Trafikverket hasn't updated it, instead of 3 hours, so a fault fixed during the night doesn't still warn you in the morning. Checked against a live Trafikverket event (an Arlanda power fault, 3 December 2026).
+
 ## 1.6.1
 - **Fix: traffic disruptions.** Trafikverket retired `TrainMessage` in September 2025, so 1.6.0 got *HTTP 400* and showed no disruptions. They now come from its replacement, `OperativeEvent` (namespace `ols.open`). Events Trafikverket still lists as ongoing long after their expected end are left out.
 - The log now shows Trafikverket's own reason when it refuses a query, for example `HTTP 400: ObjectType 'X' does not exists`, instead of only `HTTP Error 400: Bad Request`.
