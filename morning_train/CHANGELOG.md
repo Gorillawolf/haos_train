@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+- **Weather and leaf fall.** The app gets SMHI's open forecast for your station (no key) and recognises snow, leaves on the line (Trafikverket's leaf-slip season, weeks 36–46, with damp rails or wind), hard frost, strong wind and heavy rain. Learned trips are tagged with their weather, and once there are enough trips the app shows how much later your trains usually are in that weather, uses trips in the same weather first for the live estimate, and warns *Likely ~N min late* before the train has started (`prediction_method: outlook`). New option `weather` (on by default). New attributes `weather`, `weather_conditions`, `weather_extra_minutes`.
+- **Disruptions only when they hit you.** An event now only counts as a disruption when it is active during the rest of today's travel window and your trains are late, likely late or cancelled. Trafikverket often marks whole lines as affected (the Arlanda power fault on 3 December listed Storvreta), so everything else is shown as a grey *Traffic info on the line* row and in the new `nearby_disruptions` attribute. Planned works that start later in your window are included.
+- **Monthly report.** A new card with the share of your usual trains on time, the average delay and cancellations per month, and the attributes `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips` and `punctuality_month`. Days older than 60 are kept as monthly totals instead of being deleted.
+- Sensors for trips that don't run today are now *unavailable* instead of `no_service` (with MQTT through an availability topic).
+
 ## 1.6.3
 - The log now says at startup whether MQTT is on or off, and prints one line per sensor the first time it is published over MQTT (or that no broker was found). Before, a working MQTT setup logged nothing.
 

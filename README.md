@@ -35,6 +35,8 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Early delay prediction](#early-delay-prediction)
+- [Weather and leaf fall](#weather-and-leaf-fall)
+- [Monthly report](#monthly-report)
 - [Disruptions, track changes and Swedish](#disruptions-track-changes-and-swedish)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -58,14 +60,16 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
 | **Early warning** | When the train is late at the stations before yours but Trafikverket still says on time, the app shows *Likely ~5 min late*. It learns from 30 days of history how each train usually develops. |
-| **Traffic disruptions** | Trafikverket's traffic messages for the stations on your route, such as *Signalfel mellan Hässleholm och Höör*, often before any train is late. |
+| **Weather and leaf fall** | SMHI's forecast for your station. The app learns how much snow, leaves on the line, hard frost, strong wind and heavy rain delay your trains, and warns you before the train has even left. |
+| **Traffic disruptions** | Trafikverket's traffic messages for your route, such as *Signalfel mellan Hässleholm och Höör*, when they are actually hitting your trains. Other messages on the line are folded away as background info. |
+| **Monthly report** | How often each of your usual trains was on time, the average delay and cancellations, month by month. |
 | **Track changes** | When your train moves to another track, the main card and the sensor say so. |
 | **Prediction accuracy** | Shows how often the early estimate was right, next to Trafikverket's own estimate at the same moment. |
 | **Swedish or English** | The whole page, sensor texts and holiday names in Swedish with `language: sv`. |
 | **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
-| **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time, delay, track, disruptions and the app's estimate. Optionally as real MQTT entities with a device page. |
+| **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time, delay, track, disruptions, weather, this month's punctuality and the app's estimate. Optionally as real MQTT entities with a device page. |
 | **Light and dark mode** | Follows your device's light or dark setting and works on a phone. |
-| **No extra accounts** | Only needs a free Trafikverket API key. Nothing is sent anywhere except Trafikverket and your own Home Assistant. |
+| **No extra accounts** | Only needs a free Trafikverket API key. The app only talks to Trafikverket, SMHI (for the weather at your station, no key needed) and your own Home Assistant. |
 
 ---
 
@@ -125,6 +129,7 @@ The estimate then uses the first of these that has enough data:
 
 | | Method | What it uses |
 |---|---|---|
+| 0 | **Same weather** | When today has snow, leaves on the line or another condition below: trips past that station in the same conditions. Needs 4 such trips. |
 | 1 | **Same train** | How this train number, which runs the same timetable every day, usually ends up at your station when it looks like this at the station it was last seen at. Needs 4 days. |
 | 2 | **Same station** | All learned trips past that station. |
 | 3 | **Per stop** | The average extra minutes per stop over all late trips. |
@@ -142,11 +147,49 @@ A train that is on time upstream is compared with what on-time trains usually en
 
 ---
 
+## Weather and leaf fall
+
+The app fetches [SMHI's open point forecast](https://opendata.smhi.se/) for your station every 30 minutes (no key needed) and looks for the conditions that are known to slow trains down:
+
+| Condition | When |
+|---|---|
+| ❄️ **Snow** | Snow or sleet in the forecast, or rain at 0.5 °C or colder |
+| 🍂 **Leaves on the line** | Trafikverket's leaf-slip season, weeks 36–46, when the rails are damp (rain or humidity 90 %+) or the wind (gusts 10 m/s+) brings leaves down |
+| 🥶 **Hard frost** | −10 °C or colder |
+| 💨 **Strong wind** | Gusts of 15 m/s or more |
+| 🌧️ **Heavy rain** | 2 mm per hour or more |
+
+There is no live data source for falling leaves in Sweden, so the app uses Trafikverket's own leaf-slip season together with SMHI's weather.
+
+**How it learns.** The app keeps an hourly log of these conditions at your station, and every learned trip is tagged with the weather when it ran. Once there are 4 trips in a condition and 4 in calm weather, it knows how much later your trains usually are in that weather.
+
+**What you see.** The main card shows the conditions for your departure, for example *❄️ Snow · Weather at 07:00: −3° · 4 m/s*, and what the app has learned: *In snow your trains are usually 6 min later than in calm weather (5 trips)*, or *Learning how snow affects your trains: 2 of 4 trips so far*.
+
+**Early warning.** Before your train has even started, if the weather says it will probably be late, the card turns amber with *Likely ~7 min late* and *Weather warning: in snow this train usually ends up +7 min (5 trips)*. The sensor sets `likely_late` with `prediction_method: outlook`, so the example notification fires. Once the train is under way, the live estimate takes over and uses trips in the same weather first.
+
+**Good to know.** The weather log starts when you install 1.7.0, and trips learned before that have no weather, so it takes some snowy days before snow is learned. Leaf fall is learned next autumn. Turn the weather off with `weather: false`.
+
+---
+
+## Monthly report
+
+<img src="docs/images/monthly-report.png" width="300" align="right" alt="Monthly report card: November 2026, 85% on time, then 06:42 80% and 07:12 90%">
+
+At the bottom of the page, a card shows how your usual departures did per month: the share on time (less than `delay_threshold_minutes` late and not cancelled), the average delay and how many were cancelled, together and one train at a time. Tap a month to switch. Without usual departures it covers all trains in the window. Today is left out until the day is over.
+
+Days older than 60 are kept as monthly totals, so the report goes back up to six months on the page and three years in storage. The sensor has the current month as `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips` and `punctuality_month`.
+
+<br clear="right"/>
+
+---
+
 ## Disruptions, track changes and Swedish
 
 <img src="docs/images/swedish.png" width="300" align="right" alt="Swedish view: Försenat 9 min, Spårändrat: spår 4 (var 2), and a Trafikstörning card about a signal fault between Hässleholm and Höör">
 
-**Traffic disruptions.** The app reads Trafikverket's ongoing rail events (`OperativeEvent`, which replaced the old `TrainMessage` in 2025) for the counties your route runs through, and keeps the ones that affect a station on it. Events that Trafikverket still lists as ongoing more than 30 minutes after their expected end, with no update since, are left out. Active ones appear in a red card under the main card, with Trafikverket's description and when it is expected to clear. The sensor gets them as `disruption` (the latest header) and `disruptions` (up to three). Turn this off with `disruptions: false`.
+**Traffic disruptions.** The app reads Trafikverket's ongoing rail events (`OperativeEvent`, which replaced the old `TrainMessage` in 2025) for the counties your route runs through, and keeps the ones that affect a station on it. Events that Trafikverket still lists as ongoing more than 30 minutes after their expected end, with no update since, are left out.
+
+Trafikverket often marks a whole line as affected, so an event far away can list your station too. An event therefore only counts as a disruption when it is active during the rest of today's travel window **and** your trains are actually hit: late, likely late or cancelled. Then it appears in a red card under the main card, with Trafikverket's description and when it is expected to clear, and the sensor gets it as `disruption` (the latest header) and `disruptions` (up to three). Other events on the line are folded into a grey *Traffic info on the line* row and the `nearby_disruptions` attribute, and never trigger the notification. Turn all of this off with `disruptions: false`.
 
 **Track changes.** The app remembers the first track announced for each train. If it changes, or Trafikverket marks the departure as *Spårändrat*, the main card shows the new track highlighted with the old one next to it, and the sensor sets `track_changed`, `track` and `previous_track`.
 
@@ -203,6 +246,7 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `learned_trips_max` | `1000` | Learned trips kept per trip type (50 to 20000). Older ones are dropped first. |
 | `language` | `en` | `en` or `sv`. |
 | `disruptions` | `true` | Show Trafikverket's traffic messages for your route. |
+| `weather` | `true` | Use SMHI's forecast for your station to learn and warn about weather delays. |
 | `mqtt` | `false` | Publish the sensors as MQTT entities. See [MQTT entities](#mqtt-entities). |
 | `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | | Only for a broker that isn't Home Assistant's own Mosquitto app. Leave empty otherwise. |
 
@@ -214,7 +258,7 @@ Station names must match Trafikverket's names exactly, for example `Uppsala C`, 
 
 ## Sensors
 
-The app creates four sensors. Only the two that match the kind of day are active; the others read `no_service`.
+The app creates four sensors. Only the two that match the kind of day are active; the others are *unavailable* (until 1.7.0 they read `no_service`).
 
 | Sensor | Active on | Trip |
 |---|---|---|
@@ -223,7 +267,7 @@ The app creates four sensors. Only the two that match the kind of day are active
 | `sensor.to_uppsala_train` | Weekends and holidays | Storvreta → Uppsala C, all day |
 | `sensor.to_gavle_train` | Weekends and holidays | Storvreta → Gävle C, all day |
 
-**State:** `on_time`, `delayed`, `cancelled` or `no_service`.
+**State:** `on_time`, `delayed`, `cancelled`, or `no_service` when no train runs in the window. *Unavailable* on days the trip doesn't run.
 
 **Attributes:**
 
@@ -238,15 +282,23 @@ The app creates four sensors. Only the two that match the kind of day are active
 | `likely_late` | `true` | The app predicts a delay that Trafikverket doesn't show yet |
 | `predicted_delay_minutes` | `5` | The app's estimate of the delay at your station |
 | `predicted_expected` | `07:17` | The app's estimated departure time |
-| `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on |
-| `prediction_method` | `same_train` | `same_train`, `station`, `per_stop`, `default` or `on_time` |
+| `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on, or `Snow: trains here usually end up +7 min (5 trips)` |
+| `prediction_method` | `same_train` | `weather`, `same_train`, `station`, `per_stop`, `default`, `on_time`, or `outlook` (a weather warning before the train has started) |
 | `prediction_accuracy` | `83` | % of early estimates within ±2 min over 30 days (empty until measured) |
 | `prediction_accuracy_trips` | `23` | How many trips that is based on |
 | `track` | `4` | Departure track |
 | `track_changed` | `true` | The track changed since it was first announced |
 | `previous_track` | `2` | The track before the change |
 | `disruption` | `Signalfel` | Header of the latest traffic message on your route, or empty |
-| `disruptions` | `[{header, description, start, expected_end, updated}]` | Up to three active traffic messages |
+| `disruptions` | `[{header, description, start, expected_end, updated}]` | Up to three traffic messages that are hitting your trains |
+| `nearby_disruptions` | `["Gävle-Arlanda-Stockholm"]` | Other messages on the line that aren't hitting your trains |
+| `weather` | `{time, temp, wind, gust, precip}` | SMHI's forecast for your departure |
+| `weather_conditions` | `["snow"]` | `snow`, `leaves`, `cold`, `wind`, `rain` |
+| `weather_extra_minutes` | `6` | How much later your trains usually are in that weather (empty while learning) |
+| `punctuality_percent` | `85` | % on time this month (finished days) |
+| `punctuality_avg_delay` | `0.9` | Average delay this month, minutes |
+| `punctuality_cancelled`, `punctuality_trips` | `1`, `40` | Cancellations and trips this month |
+| `punctuality_month` | `November 2026` | The month the numbers are for |
 
 The prediction attributes are empty once the train has left your station, or before it has reported anywhere.
 
@@ -259,7 +311,7 @@ The prediction attributes are empty once the train has left your station, or bef
 
 By default the app writes its sensors straight into Home Assistant. That works, but those sensors disappear for a few minutes after a restart, can't be renamed or put in an area, and have no device page.
 
-With `mqtt: true` the app publishes them over MQTT instead, as a **Morning Train** device with four entities. They keep the same entity IDs (`sensor.morning_train` and so on), so dashboards and automations keep working. MQTT keeps the last value, so they're there right after a restart, and they turn *unavailable* if the app stops updating for 30 minutes.
+With `mqtt: true` the app publishes them over MQTT instead, as a **Morning Train** device with four entities. They keep the same entity IDs (`sensor.morning_train` and so on), so dashboards and automations keep working. MQTT keeps the last value, so they're there right after a restart, and they turn *unavailable* if the app stops updating for 30 minutes, and on days their trip doesn't run.
 
 **Setup.** If you use the Mosquitto app (for example for Zigbee2MQTT), just set `mqtt: true` and restart Morning Train. The app gets the broker address and login from Home Assistant. For another broker, also fill in `mqtt_host`, `mqtt_port`, `mqtt_username` and `mqtt_password`.
 
@@ -309,9 +361,13 @@ Add it via **Edit dashboard → Add card → Manual** and paste the file.
 
 **Where is the train?** The stations before yours, with the train marker. Stations already passed are filled in with how late the train was there, your station is ringed and the destination is marked.
 
-**Traffic disruption.** A red card with Trafikverket's active messages for your route, when there are any.
+**Weather.** Under the main card's details: today's conditions for your departure and what the app has learned about them. See [Weather and leaf fall](#weather-and-leaf-fall).
+
+**Traffic disruption.** A red card with Trafikverket's messages that are hitting your trains. Other messages on the line are in a grey row you can unfold.
 
 **Prediction accuracy.** How often the early estimate and Trafikverket's own estimate were within ±2 minutes.
+
+**Monthly report.** Share of your trains on time per month. See [Monthly report](#monthly-report).
 
 **Timeline.** Every departure in your window on one line, coloured by status. Your train is the larger dot.
 
@@ -350,6 +406,8 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | *Likely ~N min late* but no delay later | The estimate is learned from history. It gets better as more days are learned; the method shown under the card tells you how much it knows. |
 | `sensor.morning_train_2` after turning on MQTT | The old sensor still held the ID. Delete it under *Settings → Entities* and rename the new one. |
 | Log says `MQTT publish failed` | The broker isn't reachable or refused the login. Check that the Mosquitto app runs, or the `mqtt_` options. The sensors keep working the old way meanwhile. |
+| Log says `SMHI weather failed` | SMHI couldn't be reached. The app retries every 5 minutes and works without weather meanwhile. `SMHI weather: N forecast hours for …` means it works. |
+| A traffic message is in the grey row, not the red card | Your trains aren't late or cancelled right now, so it isn't hitting you. It moves to the red card if they are. |
 | Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:12`. |
 
 ---

@@ -68,6 +68,17 @@ summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600;padding:
 .acc .bar i{display:block;height:100%;background:var(--ok)}.acc .bar.tv i{background:var(--none)}
 .acc b{font-variant-numeric:tabular-nums}
 .err{color:var(--bad);font-size:14px}
+.wx{margin-top:10px;font-size:14px;color:var(--mute)}
+.wxc{display:inline-block;background:var(--line);color:var(--ink);font-weight:650;font-size:13px;border-radius:99px;padding:2px 10px;margin:0 4px 4px 0}
+.wxe{margin-top:4px;color:var(--ink)}
+.near{padding:14px 18px}.near details{border:0;margin:0;padding:0}.near summary{padding:0}.near p{margin:6px 0 0;font-size:14px;white-space:pre-line}.near b{font-size:14px}
+.mchips{display:flex;gap:6px;flex-wrap:wrap;margin:-6px 0 12px}
+.mchips button{border:1px solid var(--line);background:none;color:var(--mute);font:inherit;font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;cursor:pointer}
+.mchips button.on{background:var(--ink);color:var(--card);border-color:var(--ink)}
+.rbig{font-size:40px;font-weight:700;letter-spacing:-1px;line-height:1}.rbig small{font-size:15px;font-weight:600;color:var(--mute);letter-spacing:0;margin-left:8px}
+.rbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:10px 0 4px}.rbar i{display:block;height:100%;background:var(--ok)}
+.rrow{display:grid;grid-template-columns:56px 1fr auto;gap:2px 10px;align-items:center;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--line)}
+.rrow .rbar{grid-column:1/-1;margin:2px 0 0}.rrow small{grid-column:1/-1;color:var(--mute);font-size:13px}
 </style></head><body><main id="app"></main>
 <script>
 const $=document.getElementById('app');
@@ -84,7 +95,14 @@ const I18N={
   still:'Trafikverket still says {v}.',ontime:'on time',plus:'+{n} min',lik:'likely ~{x}',likp:'likely +{n} min',
   noresp:'Add-on not responding.',disr:'Traffic disruption',upd:'Updated {x}',clear:'Expected to clear {x}',
   moved:'Track changed',was:'was {x}',acc:'Prediction accuracy',accsub:'Last {d} days, {n} trips: how often the estimate made 2+ stops away was within ±2 min.',
-  app:'This app',tv:'Trafikverket at the same time',avg:'Average error {a} min (Trafikverket {b} min).',accnone:'Not measured yet. Results appear after the first trips with an early estimate.'},
+  app:'This app',tv:'Trafikverket at the same time',avg:'Average error {a} min (Trafikverket {b} min).',accnone:'Not measured yet. Results appear after the first trips with an early estimate.',
+  wx_snow:'Snow',wx_leaves:'Leaves on the line',wx_cold:'Hard frost',wx_wind:'Strong wind',wx_rain:'Heavy rain',
+  wxat:'Weather at {t}:',ms:'{n} m/s',wxlearned:'In {c} your trains are usually {n} min later than in calm weather ({s} trips).',
+  wxnone:'In {c} your trains usually run as normal ({s} trips).',wxlearning:'Learning how {c} affects your trains: {n} of {m} trips so far.',
+  outlook:'Weather warning: in {c} this train usually ends up <b>+{d} min</b> ({n} trips).',wxstation:'Based on {n} trips past {x} in {c}.',
+  near:'Traffic info on the line, not affecting your trains right now ({n})',
+  report:'Monthly report',ontimep:'on time',rtrips:'{n} trips',ravg:'average +{a} min',rcanc:'{n} cancelled',rcanc1:'1 cancelled',
+  ryours:'Your departures',rall:'All trains'},
  sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
   nothing:'Inga avgångar mellan {a} och {b}.',where:'Var är tåget?',mine:'Din station',dest:'Slutstation',
   allday:'avgångar hela dagen',timeline:'Tidslinje {x}',all:'Alla avgångar',next:'Nästa avgångar',nomore:'Inga fler tåg idag.',
@@ -97,9 +115,16 @@ const I18N={
   still:'Trafikverket säger fortfarande {v}.',ontime:'i tid',plus:'+{n} min',lik:'troligen ~{x}',likp:'troligen +{n} min',
   noresp:'Appen svarar inte.',disr:'Trafikstörning',upd:'Uppdaterad {x}',clear:'Väntas vara åtgärdat {x}',
   moved:'Spårändrat',was:'var {x}',acc:'Träffsäkerhet',accsub:'Senaste {d} dagarna, {n} resor: hur ofta uppskattningen 2+ stationer före var inom ±2 min.',
-  app:'Den här appen',tv:'Trafikverket vid samma tid',avg:'Snittfel {a} min (Trafikverket {b} min).',accnone:'Inte mätt än. Resultat visas efter de första resorna med en tidig uppskattning.'}};
+  app:'Den här appen',tv:'Trafikverket vid samma tid',avg:'Snittfel {a} min (Trafikverket {b} min).',accnone:'Inte mätt än. Resultat visas efter de första resorna med en tidig uppskattning.',
+  wx_snow:'Snö',wx_leaves:'Lövhalka',wx_cold:'Sträng kyla',wx_wind:'Hård vind',wx_rain:'Kraftigt regn',
+  wxat:'Väder kl {t}:',ms:'{n} m/s',wxlearned:'Vid {c} brukar dina tåg vara {n} min senare än i lugnt väder ({s} resor).',
+  wxnone:'Vid {c} brukar dina tåg gå som vanligt ({s} resor).',wxlearning:'Lär sig hur {c} påverkar dina tåg: {n} av {m} resor hittills.',
+  outlook:'Vädervarning: vid {c} brukar det här tåget bli <b>+{d} min</b> ({n} resor).',wxstation:'Baserat på {n} resor förbi {x} vid {c}.',
+  near:'Trafikinfo på linjen som inte påverkar dina tåg just nu ({n})',
+  report:'Månadsrapport',ontimep:'i tid',rtrips:'{n} tåg',ravg:'snitt +{a} min',rcanc:'{n} inställda',rcanc1:'1 inställt',
+  ryours:'Dina avgångar',rall:'Alla tåg'}};
 let LANG='en';
-const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
+const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]??k).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
 const L=k=>tx(k);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const mins=s=>{const[a,b]=s.split(':');return +a*60+ +b};
@@ -129,6 +154,32 @@ function accCard(a){
     <span>${tx('tv')}</span><b>${a.tv_within_2}%</b><div class="bar tv"><i style="width:${a.tv_within_2}%"></i></div></div>
     <div class="meta">${tx('accsub',{d:a.days,n:a.trips})} ${tx('avg',{a:a.app_avg_error,b:a.tv_avg_error})}</div></div>`;
 }
+const WXI={snow:'❄️',leaves:'🍂',cold:'🥶',wind:'💨',rain:'🌧️'};
+const cname=c=>c?tx('wx_'+c).toLowerCase():'';
+function wxLine(w){
+  if(!w)return '';
+  const chips=(w.flags||[]).map(f=>`<span class="wxc">${WXI[f]||''} ${tx('wx_'+f)}</span>`).join('');
+  const base=[w.temp!=null?Math.round(w.temp)+'°':'',w.wind!=null?tx('ms',{n:Math.round(w.wind)}):''].filter(Boolean).join(' · ');
+  const e=w.effect;let ex='';
+  if(e)ex=e.extra==null?tx('wxlearning',{c:cname(e.condition),n:e.samples,m:e.needed})
+    :e.extra>=1?tx('wxlearned',{c:cname(e.condition),n:e.extra,s:e.samples}):tx('wxnone',{c:cname(e.condition),s:e.samples});
+  return `<div class="wx">${chips}<span>${tx('wxat',{t:esc(w.time)})} ${base}</span>${ex?`<div class="wxe">${ex}</div>`:''}</div>`;
+}
+function nearCard(list){
+  if(!list||!list.length)return '';
+  return `<div class="card near"><details><summary>ℹ ${tx('near',{n:list.length})}</summary>${list.map(m=>`<p><b>${esc(m.header)}</b>${m.description?`<br>${esc(m.description)}`:''}</p>`).join('')}</details></div>`;
+}
+let MSEL=0;
+function pickM(i){MSEL=i;render(LAST)}
+function reportCard(rep){
+  if(!rep||!rep.length)return '';
+  const i=Math.min(MSEL,rep.length-1),r=rep[i],a=r.all;
+  const bar=p=>`<div class="rbar"><i style="width:${p||0}%"></i></div>`;
+  const line=x=>[tx('rtrips',{n:x.trips}),x.avg_delay!=null?tx('ravg',{a:x.avg_delay}):'',x.cancelled?tx(x.cancelled===1?'rcanc1':'rcanc',{n:x.cancelled}):''].filter(Boolean).join(' · ');
+  const chips=rep.length>1?`<div class="mchips">${rep.map((x,j)=>`<button class="${j===i?'on':''}" onclick="pickM(${j})">${esc(x.label)}</button>`).join('')}</div>`:'';
+  const rows=r.departures.length>1?r.departures.map(x=>`<div class="rrow"><b>${esc(x.planned)}</b><span></span><b>${x.on_time_pct??'–'}%</b>${bar(x.on_time_pct)}<small>${line(x)}</small></div>`).join(''):'';
+  return `<div class="card"><h2>${tx('report')} · ${esc(r.label)}</h2>${chips}<div class="rbig">${a.on_time_pct??'–'}%<small>${tx('ontimep')}</small></div>${bar(a.on_time_pct)}<div class="meta">${r.scope==='usual'?tx('ryours'):tx('rall')}: ${line(a)}</div>${rows}</div>`;
+}
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
 const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
@@ -139,7 +190,7 @@ function render(d){
   let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · ${tx('allday')}</div>`:'';
   h+=`<div class="tabs">${keys.map(k=>{const t=d.trips[k];return `<button class="${k===key?'on':''}" onclick="pick('${k}')">${esc(t.label)}<small>${esc(t.sub)}</small></button>`}).join('')}</div>`;
   const route=`<div class="route">${esc(T.from)} – ${esc(T.to)}</div>`;
-  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?tx('cant'):tx('none')}</div><div class="meta">${T.error?esc(T.error):tx('nothing',{a:T.window[0],b:T.window[1]})}</div></div>`+alertCard(T.disruptions)}
+  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?tx('cant'):tx('none')}</div><div class="meta">${T.error?esc(T.error):tx('nothing',{a:T.window[0],b:T.window[1]})}</div></div>`+alertCard(T.disruptions)+nearCard(T.nearby)}
   else{
     const p=f.prediction,likely=f.likely_late&&p;
     const tint=likely?'--late':{on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
@@ -147,11 +198,14 @@ function render(d){
     const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
       :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
     let basis='';
-    if(p&&!f.departed){
+    if(p&&!f.departed&&p.method==='outlook'){
+      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
+      basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+    }else if(p&&!f.departed){
       const at=p.observed>=1?tx('latex',{n:p.observed,x:esc(p.station)}):tx('ontimex',{x:esc(p.station)});
       const n=p.samples,stn=esc(p.station);
       const how={same_train:tx('same_train',{v:p.delay>=1?'+'+p.delay+' min':tx('ontime'),x:stn,n}),
-        station:tx('station',{n,x:stn}),per_stop:tx('per_stop',{r:p.per_stop,n}),default:tx('default',{r:p.per_stop})}[p.method]||'';
+        station:tx('station',{n,x:stn}),weather:tx('wxstation',{n,x:stn,c:cname(p.condition||'')}),per_stop:tx('per_stop',{r:p.per_stop,n}),default:tx('default',{r:p.per_stop})}[p.method]||'';
       const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
       basis=`<div class="basis">${tx('last')} ${at}, ${tx('away',{n:p.stops_left,s:stops(p.stops_left)})}`+
         `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
@@ -161,8 +215,8 @@ function render(d){
     <div class="big">${big}</div>
     <div class="status">${txt}</div>
     <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}</div>
-    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${basis}</div>`;
-    h+=alertCard(T.disruptions);
+    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${wxLine(T.weather)}${basis}</div>`;
+    h+=alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
@@ -176,7 +230,7 @@ function render(d){
       h+=`<div class="card"><h2>${tx('next')}</h2>${soon.length?soon.map(rowH).join(''):`<div class="meta">${tx('nomore')}</div>`}${later.length?`<details><summary>${tx('later',{n:later.length})}</summary>${later.map(rowH).join('')}</details>`:''}${past.length?`<details><summary>${tx('earlier',{n:past.length})}</summary>${past.map(rowH).join('')}</details>`:''}</div>`;
     }
   }
-  h+=accCard(T.accuracy);
+  h+=accCard(T.accuracy)+reportCard(T.report);
   if(T.history.length)h+=`<div class="card"><h2>${T.history.length>1?tx('lastdays',{n:T.history.length}):tx('today')} · ${esc(T.label)}</h2><div class="hist">${T.history.map(x=>`<div class="h ${x.status}" title="${esc(x.date)}: ${esc(I18N[LANG][x.status]||'')} ${x.delay?x.delay+' min':''}">${x.date.slice(8)}</div>`).join('')}</div></div>`;
   if(d.updated)h+=`<div class="route" style="text-align:center">${tx('updated',{x:d.updated})}</div>`;
   $.innerHTML=h;

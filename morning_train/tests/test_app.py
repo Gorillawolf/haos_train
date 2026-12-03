@@ -441,7 +441,7 @@ def test_refresh_reports_api_errors_without_crashing(make_app, fake):
 def test_refresh_on_day_off_switches_trips(make_app, fake, monkeypatch):
     app = make_app()
     published = []
-    monkeypatch.setattr(app, "publish", lambda tr, f: published.append((tr["key"], f)))
+    monkeypatch.setattr(app, "publish", lambda tr, f, running=True: published.append((tr["key"], f)))
     app.refresh(at(date(2026, 11, 28), "10:00"))
     assert ("morning", None) in published and ("evening", None) in published
 

@@ -54,10 +54,10 @@ def test_disruptions_can_be_turned_off(make_app, fake):
 
 def test_refresh_puts_disruptions_in_state_and_sensor(make_app, fake, monkeypatch):
     app = make_app()
-    fake.train(8000, D, SOUTH)
+    fake.train(8000, D, SOUTH, actual={"Gä": 6, "Sk": 7, "Äk": 7, "Tp": 8}, est={"Sva": 9})   # my train is hit
     fake.message("Signalfel mellan Tierp och Storvreta", ["Tp", "Sva"], at(D, "06:40"))
     sent = {}
-    monkeypatch.setattr(app, "publish", lambda tr, f: sent.__setitem__(tr["key"], app.sensor_attributes(tr, f)))
+    monkeypatch.setattr(app, "publish", lambda tr, f, running=True: sent.__setitem__(tr["key"], app.sensor_attributes(tr, f)))
     app.refresh(NOW)
     assert app.state["trips"]["morning"]["disruptions"][0]["header"] == "Signalfel mellan Tierp och Storvreta"
     m = sent["morning"]
@@ -241,8 +241,10 @@ def test_mqtt_publishes_discovery_state_and_attributes(make_app, monkeypatch):
     assert deleted == [("DELETE", "states/sensor.morning_train")]          # old REST sensor removed first
     c = broker.connects[0]
     assert c["proto"] == b"MQTT" and c["fields"][1:] == ["mt", "pw"] and c["flags"] & 0xC0 == 0xC0
-    t = broker.by_topic(expect=2)
+    t = broker.by_topic(expect=3)
     cfg = json.loads(t["homeassistant/sensor/morning_train/morning/config"]["payload"])
+    assert cfg["availability_topic"] == "morning_train/morning/availability"
+    assert t["morning_train/morning/availability"]["payload"] == "online"
     assert cfg["unique_id"] == "morning_train_morning" and cfg["default_entity_id"] == "sensor.morning_train"
     assert cfg["state_topic"] == cfg["json_attributes_topic"] == "morning_train/morning/state"   # one message
     assert cfg["device"]["identifiers"] == ["morning_train"]
@@ -252,7 +254,7 @@ def test_mqtt_publishes_discovery_state_and_attributes(make_app, monkeypatch):
     assert attrs["delay_minutes"] == 6 and attrs["track_changed"] is True and attrs["previous_track"] == "1"
     broker.publishes.clear()
     app.publish(app.WORK_TRIPS[0], f)                                      # config only sent once per start
-    assert set(broker.by_topic(expect=1)) == {"morning_train/morning/state"}
+    assert set(broker.by_topic(expect=2)) == {"morning_train/morning/availability", "morning_train/morning/state"}
     assert len(deleted) == 1
 
 

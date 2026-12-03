@@ -31,12 +31,20 @@ STR = {
            "not_started": "Hasn’t departed yet", "before": "Further up the line, near {x}",
            "arrived": "Arrived at {x}", "at": "At {x}", "between": "Between {a} and {b}",
            "stops_before": "{n} stop{s} before {x}", "at_now": "At {x} now",
-           "basis": "{d:+d} min at {x}, {n} stops away", "sensor": "{x} train"},
+           "basis": "{d:+d} min at {x}, {n} stops away", "sensor": "{x} train",
+           "basis_outlook": "{c}: trains here usually end up +{d} min ({n} trips)",
+           "wx_snow": "Snow", "wx_leaves": "Leaves on the line", "wx_cold": "Hard frost", "wx_wind": "Strong wind",
+           "wx_rain": "Heavy rain", "all_trains": "All trains",
+           "months": "January February March April May June July August September October November December"},
     "sv": {"morning": "Morgon", "evening": "Kväll", "to": "mot {x}", "to_tab": "Mot {x}", "all_day": "hela dagen",
            "not_started": "Har inte avgått än", "before": "Längre upp längs linjen, nära {x}",
            "arrived": "Framme i {x}", "at": "Vid {x}", "between": "Mellan {a} och {b}",
            "stops_before": "{n} {s} före {x}", "at_now": "Vid {x} nu",
-           "basis": "{d:+d} min vid {x}, {n} stationer bort", "sensor": "Tåg {x}"},
+           "basis": "{d:+d} min vid {x}, {n} stationer bort", "sensor": "Tåg {x}",
+           "basis_outlook": "{c}: tågen här brukar bli +{d} min ({n} resor)",
+           "wx_snow": "Snö", "wx_leaves": "Lövhalka", "wx_cold": "Sträng kyla", "wx_wind": "Hård vind",
+           "wx_rain": "Kraftigt regn", "all_trains": "Alla tåg",
+           "months": "januari februari mars april maj juni juli augusti september oktober november december"},
 }
 DAY_SV = {"New Year’s Day": "Nyårsdagen", "Epiphany": "Trettondedag jul", "Good Friday": "Långfredagen",
           "Easter Sunday": "Påskdagen", "Easter Monday": "Annandag påsk", "May Day": "Första maj",
@@ -83,10 +91,12 @@ OFF_TRIPS = [
 ]
 TRIPS = WORK_TRIPS + OFF_TRIPS
 sigs, lock = {}, threading.Lock()
-state = {"trips": {t["key"]: {"trains": [], "route": None, "error": None, "disruptions": [], "accuracy": {"trips": 0}}
+state = {"trips": {t["key"]: {"trains": [], "route": None, "error": None, "disruptions": [], "nearby": [],
+                              "weather": None, "report": [], "accuracy": {"trips": 0}}
                    for t in TRIPS}, "updated": None}
 SHOW_DISRUPTIONS = O.get("disruptions", True) is not False
 MQTT_ON = O.get("mqtt", False) is True
+WEATHER_ON = O.get("weather", True) is not False
 
 
 def easter(y):
@@ -166,11 +176,20 @@ def sig(name):
         row = res["TrainStation"][0]
         sigs[name] = row["LocationSignature"]
         counties[row["LocationSignature"]] = row.get("CountyNo") or []
+        if _point(row):
+            coords[row["LocationSignature"]] = _point(row)
     return sigs[name]
 
 
 names = {}
 counties = {}   # station signature -> county numbers, used to look up traffic messages
+coords = {}     # station signature -> (lat, lon), used for the weather forecast
+
+
+def _point(row):
+    """(lat, lon) from TrainStation's Geometry.WGS84, "POINT (lon lat)"."""
+    m = re.search(r"POINT\s*\(\s*([-\d.]+)\s+([-\d.]+)", (row.get("Geometry") or {}).get("WGS84") or "")
+    return (float(m.group(2)), float(m.group(1))) if m else None
 
 
 def name_of(codes):
@@ -282,7 +301,11 @@ def trip_record(order, stops, frm, ident, day):
             up[order[j]] = [o, i - j]
     if not up:
         return None
-    return {"id": str(ident), "date": day.isoformat(), "final": final, "up": up}
+    rec = {"id": str(ident), "date": day.isoformat(), "final": final, "up": up}
+    wx = weather_at(t((fs.get("Avgang") or fs.get("Ankomst"))["AdvertisedTimeAtLocation"]))
+    if wx is not None:
+        rec["wx"] = wx
+    return rec
 
 
 def median(v):
@@ -299,10 +322,11 @@ def quantile(v, q):
     return s[lo] + (s[hi] - s[lo]) * (pos - lo)
 
 
-def predict(key, ident, station, obs, n, recs=None):
+def predict(key, ident, station, obs, n, recs=None, flags=()):
     """Predicted delay (minutes) at my station, given delay `obs` seen at `station`, `n` stops before it.
 
     In order of preference:
+      weather     trips past this station in today's conditions (snow, leaves on the line...), once there are enough
       same_train  this train number's own history past this station (it runs the same timetable every day)
       station     every learned trip past this station
       per_stop    average growth per stop over all late trips, times the stops left
@@ -322,14 +346,19 @@ def predict(key, ident, station, obs, n, recs=None):
             out.append(base + fin - max(0, u[0]) if late else fin)
         return out
 
-    for method, vals in (("same_train", outcomes([r for r in recs if r["id"] == str(ident)])),
-                         ("station", outcomes(recs))):
+    tries = [("weather", outcomes([r for r in recs if fl in (r.get("wx") or [])]), fl) for fl in flags]
+    tries += [("same_train", outcomes([r for r in recs if r["id"] == str(ident)]), None),
+              ("station", outcomes(recs), None)]
+    for method, vals, fl in tries:
         if len(vals) >= MIN_SAMPLES:
             rng = None
             if len(vals) >= RANGE_SAMPLES:
                 rng = [max(0, round(quantile(vals, .25))), max(0, round(quantile(vals, .75)))]
-            return {"delay": max(0, round(median(vals))), "method": method, "samples": len(vals),
-                    "range": rng, "per_stop": None}
+            out = {"delay": max(0, round(median(vals))), "method": method, "samples": len(vals),
+                   "range": rng, "per_stop": None}
+            if fl:
+                out["condition"] = fl
+            return out
     if not late:
         return {"delay": 0, "method": "on_time", "samples": 0, "range": None, "per_stop": None}
     rates = []
@@ -405,7 +434,7 @@ def route_for(ident, day, tr):
         obs, _ = observed(stops[st])
         if obs is not None:
             n = i_from - last_all
-            p = predict(tr["key"], ident, st, obs, n)
+            p = predict(tr["key"], ident, st, obs, n, flags=(conditions(frm_planned) or {}).get("flags") or ())
             prediction = {"station": name_of([st])[st], "observed": obs, "stops_left": n, **p,
                           "expected": (frm_planned + timedelta(minutes=p["delay"])).strftime("%H:%M")}
             for it in items:
@@ -484,6 +513,233 @@ def backfill(today, days=None, pause=0.5):
     return stats
 
 
+# ---------------------------------------------------------------- weather (SMHI open data)
+
+SMHI = ("https://opendata-download-metfcst.smhi.se/api/category/snow1g/version/1/geotype/point/"
+        "lon/{lon}/lat/{lat}/data.json")
+LEAF_WEEKS = (36, 46)      # Trafikverket's leaf-slip season (spårhalka), ISO weeks
+WX_FLAGS = ("snow", "leaves", "cold", "wind", "rain")
+# SMHI symbol_code: 12-14 sleet showers, 15-17 snow showers, 22-24 sleet, 25-27 snowfall
+SNOW_SYMBOLS = {12, 13, 14, 15, 16, 17, 22, 23, 24, 25, 26, 27}
+WX_KEEP_DAYS = 45
+_wx = {"key": None, "at": 0.0, "rows": [], "error": None}
+
+
+def get_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "morning-train-home-assistant-app"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def weather_flags(day, temp, gust, precip, rh, symbol):
+    """The conditions known to slow trains down, from one forecast hour."""
+    wet = (precip or 0) >= 0.1
+    try:
+        symbol = int(symbol)
+    except (TypeError, ValueError):
+        symbol = None
+    snow = symbol in SNOW_SYMBOLS or (wet and temp is not None and temp <= 0.5)
+    f = []
+    if snow:
+        f.append("snow")
+    if LEAF_WEEKS[0] <= day.isocalendar()[1] <= LEAF_WEEKS[1] and (wet or (rh or 0) >= 90 or (gust or 0) >= 10):
+        f.append("leaves")      # leaf-fall season and damp rails or wind bringing leaves down
+    if temp is not None and temp <= -10:
+        f.append("cold")
+    if gust is not None and gust >= 15:
+        f.append("wind")
+    if not snow and (precip or 0) >= 2:
+        f.append("rain")
+    return f
+
+
+def _summary(when, d):
+    gust = d.get("wind_speed_of_gust", d.get("wind_speed"))
+    return {"time": when.strftime("%H:%M"), "temp": d.get("air_temperature"), "wind": d.get("wind_speed"),
+            "gust": d.get("wind_speed_of_gust"), "precip": d.get("precipitation_amount_mean"),
+            "humidity": d.get("relative_humidity"), "symbol": d.get("symbol_code"),
+            "flags": weather_flags(when.date(), d.get("air_temperature"), gust, d.get("precipitation_amount_mean"),
+                                   d.get("relative_humidity"), d.get("symbol_code"))}
+
+
+def weather_point():
+    """Where to get the weather for: my station, or else Home Assistant's home location."""
+    try:
+        c = coords.get(sig(FROM))
+    except Exception:
+        c = None
+    if c:
+        return c
+    tok = os.environ.get("SUPERVISOR_TOKEN")
+    if tok and "home" not in _wx:
+        try:
+            req = urllib.request.Request("http://supervisor/core/api/config", headers={"Authorization": f"Bearer {tok}"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                cfg = json.load(r)
+            _wx["home"] = (float(cfg["latitude"]), float(cfg["longitude"]))
+        except Exception:
+            _wx["home"] = None
+    return _wx.get("home")
+
+
+def forecast():
+    """SMHI's hourly point forecast [(time, data)], cached for 30 minutes. Each fetch also logs the conditions hour by
+    hour, so trips learned later (also next night's backfill) know what the weather was when they ran."""
+    if not WEATHER_ON:
+        return []
+    c = weather_point()
+    if not c:
+        return []
+    if _wx["key"] == c and time.time() - _wx["at"] < 1800:
+        return _wx["rows"]
+    _wx.update(key=c, at=time.time())
+    try:
+        d = get_json(SMHI.format(lat=round(c[0], 4), lon=round(c[1], 4)))
+        rows = []
+        for e in d.get("timeSeries") or d.get("timeseries") or []:
+            tm, data = e.get("time") or e.get("validTime"), e.get("data")
+            if tm and isinstance(data, dict):
+                when = datetime.fromisoformat(tm.replace("Z", "+00:00")).astimezone(TZ)
+                rows.append((when, {k: v for k, v in data.items() if v != 9999}))
+        rows.sort(key=lambda r: r[0])
+        _wx["rows"] = rows
+        if not _wx.get("ok"):
+            print(f"SMHI weather: {len(rows)} forecast hours for {c[0]:.2f},{c[1]:.2f}")
+            _wx["ok"] = True
+        if _wx["error"]:
+            print("SMHI weather working again")
+        _wx["error"] = None
+        log_weather(rows)
+    except Exception as e:
+        if str(e) != _wx["error"]:
+            print("SMHI weather failed:", e)
+        _wx["error"] = str(e)
+        _wx["at"] = time.time() - 1500          # try again in 5 minutes
+    return _wx["rows"]
+
+
+def log_weather(rows):
+    """Keep the forecast's first 30 hours, hour by hour. Past hours drop out of SMHI's answer, so each hour keeps the
+    last forecast made before it happened (the closest thing to what the weather really was)."""
+    if not rows:
+        return
+    first = rows[0][0]
+    new = {r[0].strftime("%Y-%m-%dT%H"): _summary(r[0], r[1])["flags"]
+           for r in rows if r[0] <= first + timedelta(hours=30)}
+    with HIST_LOCK:
+        h = load_hist()
+        log = h.setdefault("_weather", {})
+        if all(log.get(k) == v for k, v in new.items()):
+            return
+        log.update(new)
+        cut = (first.date() - timedelta(days=WX_KEEP_DAYS)).isoformat()
+        for k in [k for k in log if k < cut]:
+            del log[k]
+        save_hist(h)
+
+
+def weather_at(when):
+    """Logged conditions (list of flags) for the hour nearest `when`, or None if the weather wasn't known then."""
+    if not when:
+        return None
+    k = (when + timedelta(minutes=30)).strftime("%Y-%m-%dT%H")
+    return load_hist().get("_weather", {}).get(k)
+
+
+def conditions(when):
+    """Forecast for the hour nearest `when` (within 3 hours), with the condition flags."""
+    if not when:
+        return None
+    near = [r for r in forecast() if abs((r[0] - when).total_seconds()) <= 3 * 3600]
+    if not near:
+        return None
+    tm, d = min(near, key=lambda r: abs((r[0] - when).total_seconds()))
+    return _summary(tm, d)
+
+
+def weather_effect(recs, flags):
+    """What history says about today's conditions: for each flag, the trips that ran in it compared with trips in
+    calm weather. Returns the strongest learned effect, or the one closest to being learned."""
+    known = [r for r in recs if "wx" in r]
+    calm = [max(0, r["final"]) for r in known if not set(r["wx"]) & set(WX_FLAGS)]
+    best = None
+    for fl in flags:
+        bad = [max(0, r["final"]) for r in known if fl in r["wx"]]
+        e = {"condition": fl, "samples": len(bad), "needed": MIN_SAMPLES, "extra": None, "typical": None, "range": None}
+        if len(bad) >= MIN_SAMPLES and len(calm) >= MIN_SAMPLES:
+            e["extra"] = max(0, round(sum(bad) / len(bad) - sum(calm) / len(calm)))
+            e["typical"] = max(0, round(median(bad)))
+            if len(bad) >= RANGE_SAMPLES:
+                e["range"] = [max(0, round(quantile(bad, .25))), max(0, round(quantile(bad, .75)))]
+        rank = (e["extra"] is not None, e["extra"] or 0, e["samples"])
+        if best is None or rank > best[0]:
+            best = (rank, e)
+    return best and best[1]
+
+
+def outlook(key, f, day):
+    """Before the train is under way: today's weather for my departure and what it usually means."""
+    wx = conditions(datetime.combine(day, hm(f["planned"]), TZ))
+    if not wx:
+        return None, None
+    eff = weather_effect(trips_learned(key), wx["flags"]) if wx["flags"] else None
+    wx["effect"] = eff
+    p = None
+    if eff and eff["extra"] and eff["typical"] is not None and eff["typical"] > f["delay"]:
+        planned = datetime.combine(day, hm(f["planned"]), TZ)
+        p = {"delay": eff["typical"], "method": "outlook", "condition": eff["condition"], "samples": eff["samples"],
+             "range": eff["range"], "per_stop": None, "station": None, "observed": None, "stops_left": None,
+             "expected": (planned + timedelta(minutes=eff["typical"])).strftime("%H:%M")}
+    return wx, p
+
+
+# ---------------------------------------------------------------- monthly report
+
+def _fold(months, day, trains):
+    m = months.setdefault(day[:7], {})
+    for x in trains.values():
+        r = m.setdefault(x["planned"], {"n": 0, "on_time": 0, "delayed": 0, "cancelled": 0, "delay_sum": 0, "max": 0})
+        r["n"] += 1
+        r[x["status"]] = r.get(x["status"], 0) + 1
+        if x["status"] != "cancelled":
+            r["delay_sum"] += x["delay"]
+            r["max"] = max(r["max"], x["delay"])
+
+
+def _stats(rows):
+    tot = {"n": 0, "on_time": 0, "delayed": 0, "cancelled": 0, "delay_sum": 0, "max": 0}
+    for r in rows:
+        for k in tot:
+            tot[k] = max(tot[k], r.get(k, 0)) if k == "max" else tot[k] + r.get(k, 0)
+    n, ran = tot["n"], tot["n"] - tot["cancelled"]
+    return {"trips": n, "on_time_pct": round(100 * tot["on_time"] / n) if n else None,
+            "avg_delay": round(tot["delay_sum"] / ran, 1) if ran else None,
+            "cancelled": tot["cancelled"], "max_delay": tot["max"]}
+
+
+def month_label(m):
+    return f'{T("months").split()[int(m[5:]) - 1].capitalize()} {m[:4]}'
+
+
+def monthly_report(key, usual, today, months=6):
+    """Punctuality per month for finished days: your usual departures one by one, and all of them together."""
+    h = load_hist()
+    per = json.loads(json.dumps(h.get("_months", {}).get(key, {})))
+    for d, trains in h.get(key, {}).items():
+        if d < today.isoformat():
+            _fold(per, d, trains)
+    picks = usual_list(usual)
+    out = []
+    for m in sorted(per, reverse=True)[:months]:
+        rows = per[m]
+        mine = {p: r for p, r in rows.items() if p in picks}
+        out.append({"month": m, "label": month_label(m),
+                    "all": _stats(list((mine or rows).values())),
+                    "scope": "usual" if mine else "all",
+                    "departures": [{"planned": p, **_stats([r])} for p, r in sorted(mine.items())]})
+    return out
+
+
 # ---------------------------------------------------------------- traffic messages (disruptions)
 
 _msg_cache = {"key": None, "at": 0.0, "rows": []}
@@ -535,8 +791,9 @@ def _event_ended(ev, impacts, now):
     return expected + ENDED_GRACE < now and (updated is None or updated < expected)
 
 
-def disruptions_for(station_sigs, now):
-    """Ongoing rail events that affect any of these stations, newest first (at most three)."""
+def disruptions_for(station_sigs, now, until=None):
+    """Ongoing rail events that affect any of these stations, newest first (at most three).
+    With `until`, events that start later but before then are included too."""
     station_sigs = {x for x in station_sigs if x}
     cs = sorted({c for sg in station_sigs for c in counties.get(sg, [])})
     if not SHOW_DISRUPTIONS or not cs:
@@ -547,7 +804,7 @@ def disruptions_for(station_sigs, now):
         if ev.get("Deleted") or ev.get("EventState", 1) != 1 or _event_ended(ev, impacts, now):
             continue
         start = t(ev.get("StartDateTime"))
-        if start and start > now:
+        if start and start > max(now, until or now):
             continue
         current = [i for i in impacts if not (t(i.get("EndDateTime")) and t(i.get("EndDateTime")) <= now)] or impacts
         hit = {loc.get("Signature") for i in current for sec in (i.get("SelectedSection") or [])
@@ -562,15 +819,43 @@ def disruptions_for(station_sigs, now):
         msg = max(msgs, key=lambda m: m.get("ModifiedDateTime") or "") if msgs else {}
         upd = t(msg.get("ModifiedDateTime")) or t(ev.get("ModifiedDateTime")) or start
         header = (msg.get("Header") or "").strip() or (ev.get("EventType") or {}).get("Description") or ""
+        ends = [t(i.get("EndDateTime")) for i in impacts]
+        end = t(ev.get("EndDateTime")) or (None if not ends or None in ends else max(ends))
         out.append({"id": ev.get("OperativeEventId"), "header": header,
                     "description": (msg.get("Description") or "").strip(),
                     "start": _clock(start, now),
-                    "expected_end": _clock(_latest([t(i.get("EndDateTime")) for i in impacts]), now),
-                    "updated": _clock(upd, now), "_sort": upd.isoformat() if upd else ""})
+                    "expected_end": _clock(_latest(ends), now),
+                    "updated": _clock(upd, now), "_sort": upd.isoformat() if upd else "",
+                    "_from": start.isoformat() if start else None, "_to": end.isoformat() if end else None})
     out.sort(key=lambda d: d["_sort"], reverse=True)
     for d in out:
         d.pop("_sort")
     return out[:3]
+
+
+def _public(d):
+    return {k: v for k, v in d.items() if not k.startswith("_")}
+
+
+def split_disruptions(dis, tr, trains, now):
+    """(relevant, nearby). An event is relevant when it is active during the rest of today's travel window AND your
+    own trains are actually hit (late, likely late or cancelled). Trafikverket marks whole lines as affected, so an
+    event on the line that isn't touching your trains is only shown as nearby traffic info."""
+    ws = datetime.combine(now.date(), hm(tr["start"]), TZ)
+    we = datetime.combine(now.date(), hm(tr["end"]), TZ)
+    lo = max(now, ws)
+
+    def current(x):   # trains still ahead, or that left in the last half hour
+        planned = datetime.combine(now.date(), hm(x["planned"]), TZ)
+        return not x["departed"] or now - planned <= timedelta(minutes=30)
+
+    hit = any(x["status"] in ("delayed", "cancelled") or x.get("likely_late") for x in trains if current(x))
+    rel, near = [], []
+    for d in dis:
+        a, b = t(d.get("_from")), t(d.get("_to"))
+        in_window = now <= we and (a is None or a <= we) and (b is None or b >= lo)
+        (rel if in_window and hit else near).append(_public(d))
+    return rel, near
 
 
 # ---------------------------------------------------------------- track changes
@@ -728,7 +1013,7 @@ def mqtt_publish(broker, msgs):
         sock.close()
 
 
-def mqtt_messages(tr, state_, attrs, with_config):
+def mqtt_messages(tr, state_, attrs, with_config, running=True):
     base = f"morning_train/{tr['key']}"
     msgs = []
     if with_config:
@@ -738,11 +1023,13 @@ def mqtt_messages(tr, state_, attrs, with_config):
                "default_entity_id": f"sensor.{tr['key']}_train", "icon": "mdi:train",
                "state_topic": f"{base}/state", "value_template": "{{ value_json.state }}",
                "json_attributes_topic": f"{base}/state", "json_attributes_template": "{{ value_json.attributes | tojson }}",
-               "expire_after": 1800,
+               "expire_after": 1800, "availability_topic": f"{base}/availability",
                "device": {"identifiers": ["morning_train"], "name": "Morning Train",
                           "manufacturer": "Trafikverket open data", "model": "Home Assistant app"}}
         msgs.append((f"homeassistant/sensor/morning_train/{tr['key']}/config", json.dumps(cfg), True))
-    msgs.append((f"{base}/state", json.dumps({"state": state_, "attributes": attrs}), True))
+    msgs.append((f"{base}/availability", "online" if running else "offline", True))
+    if running:
+        msgs.append((f"{base}/state", json.dumps({"state": state_, "attributes": attrs}), True))
     return msgs
 
 
@@ -771,11 +1058,15 @@ def record(day, key, trains):
         h = load_hist()
         h.setdefault(key, {})[day.isoformat()] = {
             x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"]} for x in trains}
-        for k in h:
+        for k in list(h):
             if k.startswith("_"):
                 continue
-            for d in sorted(h[k])[:-60]:
+            for d in sorted(h[k])[:-60]:        # older days live on as monthly totals for the report
+                _fold(h.setdefault("_months", {}).setdefault(k, {}), d, h[k][d])
                 del h[k][d]
+            mo = h.get("_months", {}).get(k, {})
+            for m in sorted(mo)[:-36]:
+                del mo[m]
         save_hist(h)
 
 
@@ -813,6 +1104,8 @@ def sensor_attributes(tr, f):
     p = f and f.get("prediction")
     dis = st.get("disruptions") or [] if f else []
     acc = st.get("accuracy") or {}
+    wx = f and st.get("weather")
+    mon = (st.get("report") or [None])[0]
     return {
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
         "planned": f and f["planned"], "expected": f and f["expected"],
@@ -822,14 +1115,27 @@ def sensor_attributes(tr, f):
         "likely_late": bool(f and f.get("likely_late")),
         "predicted_delay_minutes": (p or {}).get("delay"),
         "predicted_expected": (p or {}).get("expected"),
-        "prediction_basis": p and T("basis", d=p["observed"], x=p["station"], n=p["stops_left"]),
+        "prediction_basis": p and (T("basis_outlook", c=T("wx_" + p["condition"]), d=p["delay"], n=p["samples"])
+                                   if p["method"] == "outlook" else
+                                   T("basis", d=p["observed"], x=p["station"], n=p["stops_left"])),
         "prediction_method": (p or {}).get("method"),
         "prediction_accuracy": acc.get("app_within_2"), "prediction_accuracy_trips": acc.get("trips", 0),
-        "disruption": dis[0]["header"] if dis else None, "disruptions": dis}
+        "disruption": dis[0]["header"] if dis else None, "disruptions": dis,
+        "nearby_disruptions": [d["header"] for d in (st.get("nearby") or [])] if f else [],
+        "weather": wx and {k: wx.get(k) for k in ("time", "temp", "wind", "gust", "precip")},
+        "weather_conditions": (wx or {}).get("flags") or [],
+        "weather_extra_minutes": ((wx or {}).get("effect") or {}).get("extra"),
+        "punctuality_month": mon and mon["label"],
+        "punctuality_percent": mon and mon["all"]["on_time_pct"],
+        "punctuality_avg_delay": mon and mon["all"]["avg_delay"],
+        "punctuality_cancelled": mon and mon["all"]["cancelled"],
+        "punctuality_trips": mon and mon["all"]["trips"]}
 
 
-def publish(tr, f):
-    state_ = f["status"] if f else "no_service"
+def publish(tr, f, running=True):
+    """running=False: this trip doesn't run today (weekday trips at weekends and vice versa): the sensor is
+    unavailable instead of "no_service"."""
+    state_ = f["status"] if f else ("no_service" if running else "unavailable")
     attrs = sensor_attributes(tr, f)
     if MQTT_ON:
         try:
@@ -843,7 +1149,7 @@ def publish(tr, f):
                         pass
                     _mqtt["cleaned"].add(key)
                 first = key not in _mqtt["configured"]
-                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, first))
+                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, first, running))
                 if first:
                     print(f"MQTT: sensor.{key}_train published to {broker['host']}:{broker['port']}")
                 _mqtt["configured"].add(key)
@@ -869,9 +1175,13 @@ def publish(tr, f):
 
 def refresh(now):
     active_trips = trips_for(now.date())
+    try:
+        forecast()                      # keeps the hourly weather log going, also between trips
+    except Exception as e:
+        print("weather failed:", e)
     for tr in TRIPS:
         if tr not in active_trips:
-            publish(tr, None)
+            publish(tr, None, running=False)
     for tr in active_trips:
         s = state["trips"][tr["key"]]
         try:
@@ -879,28 +1189,38 @@ def refresh(now):
             mark_tracks(now.date(), trains)
             settle_predictions(tr["key"], now.date(), trains)
             f = focus(trains, now, tr["usual"])
-            route = None
+            route, wx = None, None
             if f and f["status"] != "cancelled":
                 try:
                     route = route_for(f["id"], now.date(), tr)
                 except Exception as e:
                     print(tr["key"], "route failed:", e)
                 p = route and route.get("prediction")
+                wx = None
+                try:
+                    wx, wp = outlook(tr["key"], f, now.date())
+                    if not p and not f["departed"]:
+                        p = wp                  # train not under way yet: today's weather is the early signal
+                except Exception as e:
+                    print(tr["key"], "weather outlook failed:", e)
                 f["prediction"] = p
                 # "Likely late": our prediction says late before Trafikverket's own estimate does
                 f["likely_late"] = bool(p and not f["departed"] and p["delay"] >= THRESH and p["delay"] > f["delay"])
-                if p and not f["departed"] and p["stops_left"] >= 2:
+                if p and not f["departed"] and (p.get("stops_left") or 0) >= 2:
                     note_prediction(tr["key"], now.date(), f, p)
             try:
                 stations = {x["sig"] for x in (route or {}).get("stops", [])} | {sig(tr["from"]), sig(tr["to"])}
-                dis = disruptions_for(stations, now)
+                found = disruptions_for(stations, now, until=datetime.combine(now.date(), hm(tr["end"]), TZ))
+                dis, near = split_disruptions(found, tr, trains, now)
             except Exception as e:
                 print(tr["key"], "traffic messages failed:", e)
-                dis = s.get("disruptions") or []
-            with lock:
-                s.update(trains=trains, route=route, error=None, disruptions=dis, accuracy=accuracy(tr["key"], now.date()))
+                dis, near = s.get("disruptions") or [], s.get("nearby") or []
             if trains:
                 record(now.date(), tr["key"], trains)
+            with lock:
+                s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx,
+                         accuracy=accuracy(tr["key"], now.date()),
+                         report=monthly_report(tr["key"], tr["usual"], now.date()))
             publish(tr, f)
         except Exception as e:
             with lock:

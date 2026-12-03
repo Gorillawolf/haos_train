@@ -43,6 +43,23 @@ class FakeTrafikverket:
         self.messages = []
         self.calls = 0
         self.fail = False
+        self.weather = []          # [(datetime, {parameter: value})] served as SMHI's snow1g point forecast
+        self.weather_urls = []
+        self.weather_fail = False
+
+    def hour(self, when, **data):
+        """Add one forecast hour, e.g. hour(at(D, "07:00"), air_temperature=-2, symbol_code=26)."""
+        self.weather.append((when, {"air_temperature": 1.0, "wind_speed": 3.0, "wind_speed_of_gust": 6.0,
+                                    "precipitation_amount_mean": 0.0, "relative_humidity": 80, "symbol_code": 3,
+                                    **data}))
+
+    def smhi(self, url):
+        self.weather_urls.append(url)
+        if self.weather_fail:
+            raise OSError("SMHI down")
+        from datetime import timezone
+        return {"timeSeries": [{"time": w.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "data": d}
+                               for w, d in self.weather]}
 
     def train(self, ident, day, seq=SOUTH, actual=None, est=None, dest="U", canceled=False, product="Upptåget"):
         """Add one train. actual/est: {station: minutes late} for TimeAtLocation / EstimatedTimeAtLocation."""
@@ -90,8 +107,9 @@ class FakeTrafikverket:
         if 'objecttype="TrainStation"' in xml:
             names = re.findall(r'name="AdvertisedLocationName" value="([^"]+)"', xml)
             sigs = re.findall(r'name="LocationSignature" value="([^"]+)"', xml)
-            rows = [{"AdvertisedLocationName": n, "LocationSignature": s, "CountyNo": [COUNTY[s]]}
-                    for n, s in STATIONS.items() if n in names or s in sigs]
+            rows = [{"AdvertisedLocationName": n, "LocationSignature": s, "CountyNo": [COUNTY[s]],
+                     "Geometry": {"WGS84": f"POINT (17.{i}5 60.{i}5)"}}
+                    for i, (n, s) in enumerate(STATIONS.items()) if n in names or s in sigs]
             return {"TrainStation": rows}
         if 'objecttype="TrainMessage"' in xml:      # retired by Trafikverket in September 2025
             raise RuntimeError("ObjectType 'TrainMessage' does not exists.")
@@ -140,6 +158,7 @@ def make_app(tmp_path, monkeypatch, fake):
         sys.modules["train_app"] = mod
         spec.loader.exec_module(mod)
         mod.query = fake.query
+        mod.get_json = fake.smhi
         return mod
 
     return _make

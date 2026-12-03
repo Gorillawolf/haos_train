@@ -27,6 +27,7 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `learned_trips_max` | 1000 | Learned trips kept per trip type |
 | `language` | en | `en` or `sv` |
 | `disruptions` | true | Show Trafikverket's traffic messages for your route |
+| `weather` | true | Use SMHI's forecast to learn and warn about weather delays (snow, leaves on the line, frost, wind, rain) |
 | `mqtt` | false | Publish the sensors as MQTT entities (see below) |
 | `mqtt_host` … `mqtt_password` | | Only for a broker other than the Mosquitto app |
 
@@ -41,7 +42,7 @@ Station names must match Trafikverket's names exactly (for example `Uppsala C`, 
 | `sensor.to_uppsala_train` | Weekends and public holidays |
 | `sensor.to_gavle_train` | Weekends and public holidays |
 
-State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`.
+State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Sensors for trips that don't run today (weekday trips at weekends and the other way round) are *unavailable*. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`, `nearby_disruptions`, `weather`, `weather_conditions`, `weather_extra_minutes`, and this month's `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips`, `punctuality_month`.
 
 ## Early delay prediction
 
@@ -53,7 +54,11 @@ The sensor state still follows Trafikverket, so existing automations keep workin
 
 ## Disruptions, track changes and accuracy
 
-**Disruptions.** Trafikverket's traffic messages that affect a station on your route are shown in a red card, and in the sensor as `disruption` and `disruptions`.
+**Disruptions.** Trafikverket's traffic messages for your route are shown in a red card, and in the sensor as `disruption` and `disruptions`, when they are active during the rest of your travel window and your trains are late, likely late or cancelled. Other messages on the line are folded into a grey row and `nearby_disruptions`.
+
+**Weather and leaf fall.** Every 30 minutes the app gets SMHI's forecast for your station and logs snow, leaves on the line (Trafikverket's leaf-slip season, weeks 36–46, with damp rails or wind), hard frost, strong wind and heavy rain. Each learned trip is tagged with its weather. With 4 trips in a condition and 4 in calm weather, the card says how much later your trains usually are, the live estimate uses trips in the same weather first, and before the train has started the app can warn *Likely ~N min late* (`prediction_method: outlook`).
+
+**Monthly report.** On time share, average delay and cancellations per month, for each usual departure and together. Days older than 60 are kept as monthly totals.
 
 **Track changes.** If your train's track changes after it was first announced, the main card highlights the new track and the sensor sets `track_changed`.
 
