@@ -1,4 +1,4 @@
-import json, os, re, socket, ssl, struct, threading, time, urllib.request
+import json, os, re, socket, ssl, struct, threading, time, urllib.error, urllib.request
 from datetime import date, datetime, timedelta, time as dtime
 from zoneinfo import ZoneInfo
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -132,10 +132,28 @@ def hm(s):
     return dtime(int(h), int(m))
 
 
+class TrafikverketError(Exception):
+    pass
+
+
+def _tv_message(body):
+    try:
+        return json.loads(body)["RESPONSE"]["RESULT"][0]["ERROR"]["MESSAGE"]
+    except Exception:
+        return None
+
+
 def query(xml):
     req = urllib.request.Request(API, data=xml.encode(), headers={"Content-Type": "text/xml; charset=utf-8"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        res = json.load(r)["RESPONSE"]["RESULT"][0]
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            res = json.load(r)["RESPONSE"]["RESULT"][0]
+    except urllib.error.HTTPError as e:
+        # Trafikverket explains a refused query in the body; put that in the log instead of just "400 Bad Request".
+        msg = _tv_message(e.read() or b"")
+        raise TrafikverketError(f"HTTP {e.code}: {msg}" if msg else f"HTTP {e.code} {e.reason}") from None
+    if "ERROR" in res:
+        raise TrafikverketError(res["ERROR"].get("MESSAGE", "unknown error"))
     return res
 
 
@@ -472,14 +490,17 @@ _msg_cache = {"key": None, "at": 0.0, "rows": []}
 
 
 def train_messages(county_list):
-    """Trafikverket's current traffic messages for these counties, cached for two minutes."""
+    """Trafikverket's ongoing rail events (OperativeEvent, which replaced TrainMessage in 2025) for these counties,
+    cached for two minutes."""
     key = tuple(sorted(county_list))
     if _msg_cache["key"] == key and time.time() - _msg_cache["at"] < 120:
         return _msg_cache["rows"]
     eqs = "".join(f'<EQ name="CountyNo" value="{c}"/>' for c in key)
-    res = query(f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainMessage" schemaversion="1.7">'
-                f'<FILTER><OR>{eqs}</OR></FILTER></QUERY></REQUEST>')
-    rows = res.get("TrainMessage", [])
+    county = eqs if len(key) == 1 else f"<OR>{eqs}</OR>"
+    res = query(f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY namespace="ols.open" objecttype="OperativeEvent" '
+                f'schemaversion="1.0" orderby="ModifiedDateTime desc" limit="100"><FILTER><AND>{county}'
+                f'<EQ name="EventState" value="1"/></AND></FILTER></QUERY></REQUEST>')
+    rows = res.get("OperativeEvent", [])
     _msg_cache.update(key=key, at=time.time(), rows=rows)
     return rows
 
@@ -490,31 +511,60 @@ def _clock(dt, now):
     return dt.strftime("%H:%M") if dt.date() == now.date() else dt.strftime("%d/%m %H:%M")
 
 
+def _latest(times):
+    times = [x for x in times if x]
+    return max(times) if times else None
+
+
+ENDED_GRACE = timedelta(hours=3)
+
+
+def _event_ended(ev, impacts, now):
+    """Trafikverket keeps some events ongoing long after they ended. A published end time decides; otherwise an event
+    whose expected end passed more than 3 hours ago without any later update counts as over."""
+    end = t(ev.get("EndDateTime"))
+    if end:
+        return end <= now
+    ends = [t(i.get("EndDateTime")) for i in impacts]
+    if not impacts or None in ends:
+        return False
+    expected = max(ends)
+    updated = _latest([t(ev.get("ModifiedDateTime"))] + [t((i.get("PublicMessage") or {}).get("ModifiedDateTime"))
+                                                         for i in impacts])
+    return expected + ENDED_GRACE < now and (updated is None or updated < expected)
+
+
 def disruptions_for(station_sigs, now):
-    """Active traffic messages that affect any of these stations, newest first (at most three)."""
+    """Ongoing rail events that affect any of these stations, newest first (at most three)."""
     station_sigs = {x for x in station_sigs if x}
     cs = sorted({c for sg in station_sigs for c in counties.get(sg, [])})
     if not SHOW_DISRUPTIONS or not cs:
         return []
     out = []
-    for m in train_messages(cs):
-        if m.get("Deleted"):
+    for ev in train_messages(cs):
+        impacts = ev.get("TrafficImpact") or []
+        if ev.get("Deleted") or ev.get("EventState", 1) != 1 or _event_ended(ev, impacts, now):
             continue
-        start, end = t(m.get("StartDateTime")), t(m.get("EndDateTime"))
-        if (start and start > now) or (end and end < now):
+        start = t(ev.get("StartDateTime"))
+        if start and start > now:
             continue
-        hit = set()
-        for ti in m.get("TrafficImpact") or []:
-            locs = [a.get("LocationSignature") for a in (ti.get("AffectedLocation") or [])
-                    if a.get("ShouldBeTrafficInformed", True)]
-            hit |= set(locs or (ti.get("FromLocation") or []) + (ti.get("ToLocation") or []))
+        current = [i for i in impacts if not (t(i.get("EndDateTime")) and t(i.get("EndDateTime")) <= now)] or impacts
+        hit = {loc.get("Signature") for i in current for sec in (i.get("SelectedSection") or [])
+               for loc in (sec.get("SectionLocation") or []) if loc.get("Affected")}
+        for sec in ev.get("EventSection") or []:
+            hit |= {(sec.get(k) or {}).get("Signature") for k in ("FromLocation", "ToLocation", "ViaLocation")}
         if not hit & station_sigs:
             continue
-        reason = ", ".join(r.get("Description", "") for r in (m.get("ReasonCode") or []) if r.get("Description"))
-        upd = t(m.get("LastUpdateDateTime")) or start
-        out.append({"id": m.get("EventId"), "header": m.get("Header") or reason or "",
-                    "description": (m.get("ExternalDescription") or "").strip(),
-                    "start": _clock(start, now), "expected_end": _clock(t(m.get("PrognosticatedEndDateTimeTrafficImpact")), now),
+        # An event can carry several public messages over time; the newest one with text is the current one.
+        msgs = [i["PublicMessage"] for i in impacts if i.get("PublicMessage")]
+        msgs = [m for m in msgs if (m.get("Header") or "").strip() or (m.get("Description") or "").strip()] or msgs
+        msg = max(msgs, key=lambda m: m.get("ModifiedDateTime") or "") if msgs else {}
+        upd = t(msg.get("ModifiedDateTime")) or t(ev.get("ModifiedDateTime")) or start
+        header = (msg.get("Header") or "").strip() or (ev.get("EventType") or {}).get("Description") or ""
+        out.append({"id": ev.get("OperativeEventId"), "header": header,
+                    "description": (msg.get("Description") or "").strip(),
+                    "start": _clock(start, now),
+                    "expected_end": _clock(_latest([t(i.get("EndDateTime")) for i in impacts]), now),
                     "updated": _clock(upd, now), "_sort": upd.isoformat() if upd else ""})
     out.sort(key=lambda d: d["_sort"], reverse=True)
     for d in out:

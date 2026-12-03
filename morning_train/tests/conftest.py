@@ -62,16 +62,25 @@ class FakeTrafikverket:
                     x["EstimatedTimeAtLocation"] = at(day, hm, est[loc]).isoformat()
                 self.ann.append(x)
 
-    def message(self, header, affected, start, end=None, county=3, deleted=False, desc="", updated=None, informed=True):
-        """Add a traffic message (TrainMessage 1.7) affecting the given station signatures."""
-        m = {"EventId": f"ev{len(self.messages)}", "Header": header, "ExternalDescription": desc, "CountyNo": [county],
-             "StartDateTime": start.isoformat(), "LastUpdateDateTime": (updated or start).isoformat(),
-             "TrafficImpact": [{"IsConfirmed": True, "AffectedLocation": [
-                 {"LocationSignature": a, "ShouldBeTrafficInformed": informed} for a in affected]}]}
+    def message(self, header, affected, start, end=None, county=3, deleted=False, desc="", updated=None, informed=True,
+                expected_end=None, state=1, section=None):
+        """Add an ongoing rail event (OperativeEvent 1.0, ols.open) affecting the given station signatures.
+        The shape follows a real capture from the live API."""
+        upd = (updated or start).isoformat()
+        impact = {"Id": f"TRI_{len(self.messages)}", "StartDateTime": start.isoformat(),
+                  "SelectedSection": [{"SectionLocation": [
+                      {"Signature": a, "Affected": informed, "LocationOrder": n} for n, a in enumerate(affected, 1)]}]}
+        if header or desc:
+            impact["PublicMessage"] = {"Header": header, "Description": desc, "ModifiedDateTime": upd}
+        if expected_end:
+            impact["EndDateTime"] = expected_end.isoformat()
+        m = {"OperativeEventId": f"O{len(self.messages)}", "CountyNo": [county], "EventState": state,
+             "EventType": {"Description": "Signalfel", "EventTypeCode": "1"}, "StartDateTime": start.isoformat(),
+             "ModifiedDateTime": upd, "Deleted": deleted, "TrafficImpact": [impact]}
+        if section:
+            m["EventSection"] = [{"FromLocation": {"Signature": section[0]}, "ToLocation": {"Signature": section[1]}}]
         if end:
             m["EndDateTime"] = end.isoformat()
-        if deleted:
-            m["Deleted"] = True
         self.messages.append(m)
 
     def query(self, xml):
@@ -84,9 +93,15 @@ class FakeTrafikverket:
             rows = [{"AdvertisedLocationName": n, "LocationSignature": s, "CountyNo": [COUNTY[s]]}
                     for n, s in STATIONS.items() if n in names or s in sigs]
             return {"TrainStation": rows}
-        if 'objecttype="TrainMessage"' in xml:
+        if 'objecttype="TrainMessage"' in xml:      # retired by Trafikverket in September 2025
+            raise RuntimeError("ObjectType 'TrainMessage' does not exists.")
+        if 'objecttype="OperativeEvent"' in xml:
+            if 'namespace="ols.open"' not in xml:   # the live API needs the namespace for this type
+                raise RuntimeError("ObjectType 'OperativeEvent' does not exists.")
             wanted = {int(c) for c in re.findall(r'name="CountyNo" value="(\d+)"', xml)}
-            return {"TrainMessage": [m for m in self.messages if wanted & set(m["CountyNo"])]}
+            only_on = '<EQ name="EventState" value="1"/>' in xml
+            return {"OperativeEvent": [m for m in self.messages
+                                       if wanted & set(m["CountyNo"]) and (not only_on or m["EventState"] == 1)]}
         eq = dict(re.findall(r'<EQ name="(\w+)" value="([^"]*)"/>', xml))
         gte = re.search(r'<GTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)
         lte = re.search(r'<LTE name="AdvertisedTimeAtLocation" value="([^"]+)"/>', xml)

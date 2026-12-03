@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+- **Fix: traffic disruptions.** Trafikverket retired `TrainMessage` in September 2025, so 1.6.0 got *HTTP 400* and showed no disruptions. They now come from its replacement, `OperativeEvent` (namespace `ols.open`). Events Trafikverket still lists as ongoing long after their expected end are left out.
+- The log now shows Trafikverket's own reason when it refuses a query, for example `HTTP 400: ObjectType 'X' does not exists`, instead of only `HTTP Error 400: Bad Request`.
+
 ## 1.6.0
 - **Traffic disruptions**: Trafikverket's traffic messages for the stations on your route, in a red card and as the `disruption` and `disruptions` sensor attributes. Option `disruptions`.
 - **Track changes**: the main card and the sensor (`track`, `track_changed`, `previous_track`) show when your train moves to another track.

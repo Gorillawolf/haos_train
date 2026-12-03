@@ -4,6 +4,7 @@ import os
 import socket
 import struct
 import threading
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 
@@ -367,3 +368,77 @@ def test_page_without_new_fields_still_renders(server, page_with):
         m.pop("accuracy", None)
     text, errors = page_with(d)
     assert errors == [] and "Likely ~5 min late" in text
+
+
+# ---------------------------------------------------------------- OperativeEvent details (1.6.1)
+
+def test_stale_ongoing_events_are_dropped(make_app, fake):
+    """Trafikverket keeps some events at EventState 1 long after they ended."""
+    app = make_app()
+    fake.message("Old fault", ["Sva"], at(D, "01:00"), expected_end=at(D, "02:00"))                  # ended 5 h ago
+    fake.message("Overran, updated", ["Sva"], at(D, "01:00"), expected_end=at(D, "02:00"), updated=at(D, "06:00"))
+    fake.message("Open-ended", ["Sva"], at(D, "01:00"))                                               # no end at all
+    fake.message("Finished", ["Sva"], at(D, "01:00"), end=at(D, "05:00"))                             # published end
+    app.sig("Storvreta")
+    assert sorted(x["header"] for x in app.disruptions_for({"Sva"}, NOW)) == ["Open-ended", "Overran, updated"]
+
+
+def test_event_matches_on_its_section_and_falls_back_to_event_type(make_app, fake):
+    app = make_app()
+    fake.message("", [], at(D, "06:00"), section=("Tp", "Sva"))          # no public text, matched by its section
+    app.sig("Storvreta")
+    d = app.disruptions_for({"Sva"}, NOW)
+    assert d[0]["header"] == "Signalfel" and d[0]["description"] == ""
+
+
+def test_newest_public_message_is_shown(make_app, fake):
+    app = make_app()
+    fake.message("Signalfel", ["Sva"], at(D, "06:00"), desc="Först", expected_end=at(D, "09:00"))
+    newer = dict(fake.messages[0]["TrafficImpact"][0], PublicMessage={
+        "Header": "Signalfel, uppdaterat", "Description": "Sedan", "ModifiedDateTime": at(D, "06:40").isoformat()})
+    fake.messages[0]["TrafficImpact"].append(newer)
+    app.sig("Storvreta")
+    d = app.disruptions_for({"Sva"}, NOW)[0]
+    assert (d["header"], d["description"], d["expected_end"], d["updated"]) == ("Signalfel, uppdaterat", "Sedan", "09:00", "06:40")
+
+
+def test_ended_event_state_is_ignored(make_app, fake):
+    app = make_app()
+    fake.message("Over", ["Sva"], at(D, "06:00"), state=0)
+    app.sig("Storvreta")
+    assert app.disruptions_for({"Sva"}, NOW) == []
+
+
+def test_trafikverket_error_text_reaches_the_log(make_app, monkeypatch):
+    import io
+    app = make_app()
+    body = b'{ "RESPONSE":{"RESULT":[{ "ERROR":{"SOURCE":"Request","MESSAGE":"ObjectType \'TrainMessage\' does not exists."}}]}}'
+
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    q = _original_query(app)
+    with pytest.raises(app.TrafikverketError, match="HTTP 400: ObjectType 'TrainMessage' does not exists"):
+        q("<REQUEST/>")
+
+
+def test_error_inside_an_ok_answer_is_raised(make_app, monkeypatch):
+    app = make_app()
+
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self, *a): return b'{"RESPONSE":{"RESULT":[{"ERROR":{"MESSAGE":"Invalid query attribute X"}}]}}'
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: R())
+    with pytest.raises(app.TrafikverketError, match="Invalid query attribute X"):
+        _original_query(app)("<REQUEST/>")
+
+
+def _original_query(app):
+    """make_app swaps query() for the fake; rebuild the real one from the module source for these two tests."""
+    import types
+    src = open(os.path.join(ADDON, "app.py")).read()
+    start, end = src.index("def query(xml):"), src.index("def sig(name):")
+    ns = dict(app.__dict__)
+    exec(compile(src[start:end], "app.py", "exec"), ns)
+    return types.FunctionType(ns["query"].__code__, ns)
