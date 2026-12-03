@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.3
+- The log now says at startup whether MQTT is on or off, and prints one line per sensor the first time it is published over MQTT (or that no broker was found). Before, a working MQTT setup logged nothing.
+
 ## 1.6.2
 - A disruption whose expected end has passed now disappears after 30 minutes if Trafikverket hasn't updated it, instead of 3 hours, so a fault fixed during the night doesn't still warn you in the morning. Checked against a live Trafikverket event (an Arlanda power fault, 3 December 2026).
 

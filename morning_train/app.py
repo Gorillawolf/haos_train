@@ -842,12 +842,18 @@ def publish(tr, f):
                     except Exception:
                         pass
                     _mqtt["cleaned"].add(key)
-                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, key not in _mqtt["configured"]))
+                first = key not in _mqtt["configured"]
+                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, first))
+                if first:
+                    print(f"MQTT: sensor.{key}_train published to {broker['host']}:{broker['port']}")
                 _mqtt["configured"].add(key)
                 if _mqtt["error"]:
                     print("MQTT working again")
                 _mqtt["error"] = None
                 return
+            if not _mqtt.get("no_broker"):
+                print("MQTT: no broker found (install the Mosquitto broker app or set mqtt_host); using the REST sensor")
+                _mqtt["no_broker"] = True
         except Exception as e:
             if str(e) != _mqtt["error"]:
                 print("MQTT publish failed:", e)
@@ -954,5 +960,7 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    print("MQTT:", "on, entities will be created via MQTT discovery" if MQTT_ON
+          else "off (turn on the mqtt option to get real Home Assistant entities)")
     threading.Thread(target=poll, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), H).serve_forever()

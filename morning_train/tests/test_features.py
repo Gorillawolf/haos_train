@@ -453,3 +453,21 @@ def test_warning_disappears_soon_after_its_expected_end(make_app, fake):
     assert [x["header"] for x in app.disruptions_for({"Sva"}, at(D, "04:20"))] == ["Gävle-Arlanda-Stockholm"]
     app._msg_cache["key"] = None
     assert app.disruptions_for({"Sva"}, at(D, "04:31")) == []
+
+
+def test_mqtt_logs_first_publish_and_missing_broker(make_app, monkeypatch, capsys):
+    broker = FakeBroker()
+    app = make_app(mqtt=True, mqtt_host="127.0.0.1", mqtt_port=broker.port)
+    monkeypatch.setattr(app, "_core", lambda *a, **k: None)
+    f = {"status": "on_time", "planned": "07:20", "expected": "07:20", "delay": 0, "to": "Uppsala C", "track": "3",
+         "likely_late": False, "prediction": None}
+    app.publish(app.WORK_TRIPS[0], f)
+    app.publish(app.WORK_TRIPS[0], f)
+    out = capsys.readouterr().out
+    assert out.count("MQTT: sensor.morning_train published to 127.0.0.1:") == 1
+    app2 = make_app(mqtt=True)
+    monkeypatch.setattr(app2, "mqtt_broker", lambda: None)
+    monkeypatch.setattr(app2, "_core", lambda *a, **k: None)
+    app2.publish(app2.WORK_TRIPS[0], f)
+    app2.publish(app2.WORK_TRIPS[0], f)
+    assert capsys.readouterr().out.count("MQTT: no broker found") == 1
