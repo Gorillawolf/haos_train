@@ -33,6 +33,7 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `bus_stop` | (your station) | Your bus stop, as Trafiklab names it |
 | `bus_city_stop` | (city Centralstation) | The city bus stop, e.g. `Uppsala Centralstation` |
 | `bus_window_minutes` | 30 | How far before and after a cancelled train to look for buses |
+| `trafiklab_calls_per_30_days` | 80000 | The most Trafiklab calls in any 30 days; keep it under your key's limit |
 | `mqtt` | false | Publish the sensors as MQTT entities (see below) |
 | `mqtt_host` … `mqtt_password` | | Only for a broker other than the Mosquitto app |
 
@@ -63,7 +64,7 @@ The sensor state still follows Trafikverket, so existing automations keep workin
 
 **Weather and leaf fall.** Every 30 minutes the app gets SMHI's forecast for your station and logs snow, leaves on the line (Trafikverket's leaf-slip season, weeks 36–46, with damp rails or wind), hard frost, strong wind and heavy rain. Each learned trip is tagged with its weather. With 4 trips in a condition and 4 in calm weather, the card says how much later your trains usually are, the live estimate uses trips in the same weather first, and before the train has started the app can warn *Likely ~N min late* (`prediction_method: outlook`).
 
-**Buses when a train is cancelled.** With a `trafiklab_key`, a cancelled train gets a card with the buses around that time: from your stop to the city in the morning, from the city home in the evening, and the next buses on the weekend tab to the city. Each bus's real list of stops decides whether it goes the right way (line numbers change when buses turn around), and gives the arrival time. Sensor attributes: `buses`, `next_bus`, `next_bus_arrives`. The app keeps under 9,000 Trafiklab calls a month.
+**Buses when a train is cancelled.** With a `trafiklab_key`, a cancelled train gets a card with the buses around that time: from your stop to the city in the morning, from the city home in the evening, and the next buses on the weekend tab to the city. Each bus's real list of stops decides whether it goes the right way (line numbers change when buses turn around), and gives the arrival time. Sensor attributes: `buses`, `next_bus`, `next_bus_arrives`. Bus times refresh every minute; the app counts Trafiklab calls over the last 30 days and never goes over `trafiklab_calls_per_30_days`.
 
 **Monthly report.** On time share, average delay and cancellations per month, for each usual departure and together. Days older than 60 are kept as monthly totals.
 

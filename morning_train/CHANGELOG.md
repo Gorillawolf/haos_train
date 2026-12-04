@@ -1,11 +1,16 @@
 # Changelog
 
+## 1.8.1
+- **Bus times close to live:** departures every minute and each bus's arrival every 2 minutes during a cancellation (every 3 on the weekend tab, every 15 at night).
+- The Trafiklab budget is now counted over the last 30 days, like Trafiklab does, with the new option `trafiklab_calls_per_30_days` (80,000 by default; today's bronze keys allow 100,000). Past half of it the app asks half as often, past 80 % a quarter as often, and it never goes over. A normal month uses about 20,000.
+- Fix: the weekend tab asked Trafiklab every minute for a new hour instead of reusing its cached answer.
+
 ## 1.8.0
 - **Bus instead.** When your train is cancelled, a card shows the buses around that time, before and after: from your stop to the city in the morning, from the city home in the evening. The weekend tab to the city shows the next buses too. Real-time departures, delays, cancellations, arrival time and stop letter come from Trafiklab's Realtime APIs (UL's official open data); add a free key as `trafiklab_key`.
 - Buses that turn around and change number (a 110 from the city coming back as a 115) are handled: each bus's actual list of stops decides whether it goes the right way, not the number or the sign.
 - The card stays for `bus_window_minutes` after a cancelled usual train, even when the main card has moved on. Buses that have left are dimmed.
 - New options `trafiklab_key`, `bus_lines`, `bus_stop`, `bus_city_stop`, `bus_window_minutes`. New attributes `buses`, `next_bus`, `next_bus_arrives`; the example notification adds the next bus to the *cancelled* message.
-- Calls to Trafiklab are cached and capped at 9,000 a month (the free key allows 10,000). The key is never logged or shown.
+- Calls to Trafiklab are cached and capped. The key is never logged or shown.
 
 ## 1.7.1
 Found by a full test round: fuzzing with broken Trafikverket, SMHI and history data, a performance test with a year of history, and an end-to-end run with the real app, Mosquitto and Home Assistant 2026.2 with the example notification automation.

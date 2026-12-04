@@ -1,6 +1,6 @@
 """Tests for 1.8.0: UL buses from Trafiklab when a train is cancelled, and on the weekend tab to Uppsala."""
 import json
-from datetime import date
+from datetime import date, timedelta
 
 from conftest import SOUTH, at
 from test_app import D, server, browser  # noqa: F401  (shared fixtures)
@@ -87,7 +87,7 @@ def test_weekend_tab_to_uppsala_shows_the_next_buses(make_app, fake):
     morning_buses(fake.tl, SAT)
     app.refresh(at(SAT, "06:50"))                                    # no trains at all in the fake
     b = app.state["trips"]["to_uppsala"]["bus"]
-    assert b["reason"] == "next" and [x["planned"] for x in b["list"]] == ["07:00", "07:30", "07:35", "07:45"]
+    assert b["reason"] == "next" and [x["planned"] for x in b["list"]] == ["07:00", "07:30", "07:35"]   # one hour from 06:45
     assert app.state["trips"]["to_gavle"]["bus"] is None
 
 
@@ -114,21 +114,61 @@ def test_departures_and_trips_are_cached(make_app, fake):
     n = len(fake.tl.urls)
     app.refresh(at(D, "06:46"))
     assert len(fake.tl.urls) == n                                            # nothing new within 5 minutes
-    assert sum("/departures/" in u for u in fake.tl.urls) == 1 and sum("/trips/" in u for u in fake.tl.urls) == 5    # one per bus in the window
+    assert sum("/departures/" in u for u in fake.tl.urls) == 2 and sum("/trips/" in u for u in fake.tl.urls) == 5   # 06:45 and 07:45 hours    # one per bus in the window
 
 
-def test_monthly_budget_stops_calls(make_app, fake, tmp_path, capsys):
-    app = make_app(trafiklab_key=KEY)
+def test_30_day_budget_stops_calls(make_app, fake, tmp_path, capsys):
+    app = make_app(trafiklab_key=KEY, trafiklab_calls_per_30_days=500)
     morning_buses(fake.tl)
-    month = app.datetime.now(app.TZ).strftime("%Y-%m")
-    (tmp_path / "trafiklab.json").write_text(json.dumps({"calls": {month: app.TL_MONTHLY},
+    today = app.datetime.now(app.TZ).date()
+    old = (today - timedelta(days=30)).isoformat()
+    (tmp_path / "trafiklab.json").write_text(json.dumps({"days": {today.isoformat(): 300, (today - timedelta(days=29)).isoformat(): 200,
+                                                                  old: 99999},
                                                          "areas": {"Storvreta": {"id": "740000751", "name": "Storvreta"}}}))
     b = app.bus_card(app.WORK_TRIPS[0], {"status": "cancelled", "planned": "07:20"}, at(D, "06:45"))
-    assert fake.tl.urls == [] and "budget" in b["error"]
-    assert capsys.readouterr().out.count("calls used this month") == 1
-    (tmp_path / "trafiklab.json").write_text(json.dumps({"calls": {"2000-01": 99999}}))
+    assert fake.tl.urls == [] and "last 30 days used up" in b["error"]
+    assert capsys.readouterr().out.count("calls in the last 30 days") == 1
+    (tmp_path / "trafiklab.json").write_text(json.dumps({"days": {old: 99999}, "calls": {"2026-11": 5}}))
     app.bus_area("Storvreta")
-    assert json.loads((tmp_path / "trafiklab.json").read_text())["calls"] == {month: 1}     # new month, old months dropped
+    saved = json.loads((tmp_path / "trafiklab.json").read_text())
+    assert saved["days"] == {today.isoformat(): 1} and "calls" not in saved             # days older than 30 dropped
+
+
+def test_default_budget_and_slowdown(make_app, tmp_path):
+    app = make_app(trafiklab_key=KEY)
+    assert app.TL_LIMIT == 80000 and app.tl_slowdown() == 1
+    today = app.datetime.now(app.TZ).date().isoformat()
+    for used, factor in ((39999, 1), (40000, 2), (64000, 4)):
+        (tmp_path / "trafiklab.json").write_text(json.dumps({"days": {today: used}}))
+        assert app.tl_slowdown() == factor
+
+
+def test_live_refresh_rates(make_app, fake, monkeypatch):
+    app = make_app(trafiklab_key=KEY)
+    morning_buses(fake.tl)
+    clock = [1000.0]
+    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    card = lambda: app.bus_card(app.WORK_TRIPS[0], {"status": "cancelled", "planned": "07:20"}, at(D, "06:45"))
+    card()
+    count = lambda kind: sum(f"/{kind}/" in u for u in fake.tl.urls)
+    assert (count("departures"), count("trips")) == (2, 5)     # two Trafiklab hours cover 06:50-07:50
+    clock[0] += 59; card()
+    assert (count("departures"), count("trips")) == (2, 5)
+    clock[0] += 2; card()                                  # departures every minute
+    assert (count("departures"), count("trips")) == (4, 5)
+    clock[0] += 60; card()                                 # each bus's stops and arrival every two minutes
+    assert (count("departures"), count("trips")) == (6, 10)
+
+
+def test_weekend_nights_are_slow(make_app, fake, monkeypatch):
+    app = make_app(trafiklab_key=KEY)
+    clock = [1000.0]
+    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    wk = app.OFF_TRIPS[0]
+    app.bus_card(wk, None, at(SAT, "02:00"))
+    clock[0] += 600
+    app.bus_card(wk, None, at(SAT, "02:10"))
+    assert sum("/departures/" in u for u in fake.tl.urls) == 1               # 15 minutes at night
 
 
 def test_rejected_key_gives_a_clear_error_and_is_never_shown(make_app, fake, capsys):
@@ -260,3 +300,15 @@ def test_a_cancelled_train_you_dont_take_shows_no_buses(make_app, fake):
     fake.train(8002, D, __import__("conftest").shift(SOUTH, 30))
     app.refresh(at(D, "07:25"))
     assert app.state["trips"]["morning"]["bus"] is None and fake.tl.urls == []
+
+
+def test_weekend_tab_reuses_the_same_question_every_minute(make_app, fake, monkeypatch):
+    app = make_app(trafiklab_key=KEY)
+    morning_buses(fake.tl, SAT)
+    clock = [1000.0]
+    monkeypatch.setattr(app.time, "time", lambda: clock[0])
+    for minute in ("06:45", "06:46", "06:47"):
+        clock[0] += 20
+        app.bus_card(app.OFF_TRIPS[0], None, at(SAT, minute))
+    deps = [u for u in fake.tl.urls if "/departures/" in u]
+    assert len(deps) == 1 and "/2026-11-28T06:45" in deps[0]

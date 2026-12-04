@@ -784,7 +784,7 @@ BUS_LINES = [x.strip() for x in opt("bus_lines").replace(";", ",").split(",") if
 BUS_STOP = opt("bus_stop", FROM)
 BUS_CITY = opt("bus_city_stop", UP[:-2] + " Centralstation" if UP.endswith(" C") else UP)
 BUS_WINDOW = max(5, min(90, int(O.get("bus_window_minutes") or 30)))
-TL_MONTHLY = 9000            # Trafiklab's free (bronze) key allows 10 000 calls a month; stop well before that
+TL_LIMIT = max(100, int(O.get("trafiklab_calls_per_30_days") or 80000))   # Trafiklab counts the last 30 days
 BUS_FILE = os.path.join(DATA, "trafiklab.json")
 _bus = {"dep": {}, "trips": {}, "error": None, "limit_noted": None, "lock": threading.Lock()}
 
@@ -805,18 +805,37 @@ def _bus_save(d):
     os.replace(tmp, BUS_FILE)
 
 
+def _tl_days(d, today):
+    days = d.get("days") if isinstance(d.get("days"), dict) else {}
+    cut = (today - timedelta(days=29)).isoformat()
+    return {k: v for k, v in days.items() if isinstance(k, str) and k >= cut and isinstance(v, int)}
+
+
+def tl_used(today=None):
+    """Trafiklab calls in the last 30 days (today included), like Trafiklab counts them."""
+    return sum(_tl_days(_bus_store(), today or datetime.now(TZ).date()).values())
+
+
+def tl_slowdown():
+    """1 normally; 2 past half the 30-day budget and 4 past 80 %, so the budget lasts instead of running out."""
+    used = tl_used() / TL_LIMIT
+    return 1 if used < .5 else 2 if used < .8 else 4
+
+
 def tl_get(path):
-    """One Trafiklab call, counted against the monthly budget. The key goes only into this request, never the log."""
-    month = datetime.now(TZ).strftime("%Y-%m")
+    """One Trafiklab call, counted against the 30-day budget. The key goes only into this request, never the log."""
+    today = datetime.now(TZ).date()
     with _bus["lock"]:
         d = _bus_store()
-        calls = d.get("calls") if isinstance(d.get("calls"), dict) else {}
-        if calls.get(month, 0) >= TL_MONTHLY:
-            if _bus["limit_noted"] != month:
-                print(f"Trafiklab: {TL_MONTHLY} calls used this month, bus times paused until next month")
-                _bus["limit_noted"] = month
-            raise TrafikverketError("monthly Trafiklab call budget used up")
-        d["calls"] = {month: calls.get(month, 0) + 1}
+        days = _tl_days(d, today)
+        if sum(days.values()) >= TL_LIMIT:
+            if _bus["limit_noted"] != today:
+                print(f"Trafiklab: {TL_LIMIT} calls in the last 30 days, bus times paused until older days drop off")
+                _bus["limit_noted"] = today
+            raise TrafikverketError("Trafiklab call budget for the last 30 days used up")
+        days[today.isoformat()] = days.get(today.isoformat(), 0) + 1
+        d["days"] = days
+        d.pop("calls", None)
         _bus_save(d)
     sep = "&" if "?" in path else "?"
     return get_json(f"{TL}/{path}{sep}key={urllib.parse.quote(TL_KEY)}")
@@ -856,7 +875,7 @@ def bus_departures(area_id, start, ttl):
     """Trafiklab's departures for one hour from `start`, cached for `ttl` seconds."""
     key = (area_id, start.strftime("%Y-%m-%dT%H:%M"))
     hit = _bus["dep"].get(key)
-    if hit and time.time() - hit[0] < ttl:
+    if hit and time.time() - hit[0] < ttl * tl_slowdown():
         return hit[1]
     res = tl_get(f"departures/{urllib.parse.quote(area_id)}/{key[1]}")
     deps = [d for d in res.get("departures") or [] if isinstance(d, dict)]
@@ -865,12 +884,13 @@ def bus_departures(area_id, start, ttl):
     return deps
 
 
-def bus_trip(trip_id, start_date):
-    """All stops of one bus trip (cached 30 minutes): this is what tells whether it really goes to the city or away
-    from it, whatever number it shows (110 from Uppsala turns around in Storvreta as a 115 back, and the other way)."""
+def bus_trip(trip_id, start_date, ttl=180):
+    """All stops of one bus trip: this is what tells whether it really goes to the city or away from it, whatever
+    number it shows (110 from Uppsala turns around in Storvreta as a 115 back, and the other way). It also has the
+    live arrival time, so it's refreshed every `ttl` seconds."""
     key = (str(trip_id), str(start_date))
     hit = _bus["trips"].get(key)
-    if hit and time.time() - hit[0] < 1800:
+    if hit and time.time() - hit[0] < ttl * tl_slowdown():
         return hit[1]
     res = tl_get(f"trips/{urllib.parse.quote(key[0])}/{urllib.parse.quote(key[1])}")
     calls = [c for c in res.get("calls") or [] if isinstance(c, dict)]
@@ -903,15 +923,16 @@ def _reaches(calls, origin, dest, sched):
     return None
 
 
-def buses(to_city, around, before, after, limit=4, ttl=300):
+def buses(to_city, around, before, after, limit=4, ttl=60, trip_ttl=180):
     """Buses between my stop and the city, leaving from `before` minutes before `around` to `after` minutes after.
     to_city=True: from my stop to the city (morning); False: from the city to my stop (evening)."""
     a, b = bus_area(BUS_STOP), bus_area(BUS_CITY)
     origin, dest = (a, b) if to_city else (b, a)
     lo, hi = around - timedelta(minutes=before), around + timedelta(minutes=after)
     found, seen = [], set()
-    start = lo
-    while start <= hi and len(found) < limit:                # Trafiklab answers one hour at a time
+    # Ask from the quarter hour, so the same question (and its cached answer) is reused minute after minute
+    start = lo.replace(minute=lo.minute - lo.minute % 15, second=0, microsecond=0)
+    while start < hi and len(found) < limit:                 # Trafiklab answers one hour at a time
         for d in bus_departures(origin["id"], start, ttl):
             try:
                 route = d.get("route") or {}
@@ -931,7 +952,7 @@ def buses(to_city, around, before, after, limit=4, ttl=300):
                 real = tl_time(d.get("realtime")) or sched
                 arr = None
                 try:
-                    arr = _reaches(bus_trip(*tid), origin, dest, sched)
+                    arr = _reaches(bus_trip(*tid, ttl=trip_ttl), origin, dest, sched)
                     if arr is None:
                         continue                              # this bus goes the other way
                 except TrafikverketError:
@@ -978,13 +999,16 @@ def bus_card(tr, f, now, trains=None):
         return None
     to_city = tr["to"] == UP
     gone = tr in WORK_TRIPS and cancelled_train(tr, f, trains, now)
+    night = dtime(0, 30) <= now.time() < dtime(5, 0)       # hardly any buses: no need to ask every minute
     if tr["key"] == "to_uppsala":
-        reason, around, before, after, ttl = "next", now, 0, 60, 600
+        reason, around, before, after = "next", now, 0, 60 - now.minute % 15   # one Trafiklab hour
+        ttl, trip_ttl = (900, 900) if night else (60, 180)
     elif gone:
         around = datetime.combine(now.date(), hm(gone["planned"]), TZ)
         if now > around + timedelta(minutes=BUS_WINDOW):
             return None
-        reason, before, after, ttl = "cancelled", BUS_WINDOW, BUS_WINDOW, 300
+        reason, before, after = "cancelled", BUS_WINDOW, BUS_WINDOW
+        ttl, trip_ttl = 60, 120                             # Trafiklab itself refreshes every 60 seconds
         if tr["key"] == "evening":
             to_city = False                                    # evening: the bus home from the city
     else:
@@ -993,7 +1017,7 @@ def bus_card(tr, f, now, trains=None):
             "from": BUS_STOP if to_city else BUS_CITY, "to": BUS_CITY if to_city else BUS_STOP,
             "lines": BUS_LINES, "list": [], "error": None}
     try:
-        card["list"] = buses(to_city, around, before, after, ttl=ttl)
+        card["list"] = buses(to_city, around, before, after, ttl=ttl, trip_ttl=trip_ttl)
         for x in card["list"]:      # already left (also the ones before the cancelled train, once the time has come)
             x["gone"] = datetime.combine(now.date(), hm(x["expected"]), TZ) < now - timedelta(minutes=1)
         if _bus["error"]:

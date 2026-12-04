@@ -169,7 +169,7 @@ Each row shows the departure (with Trafiklab's real-time delay), the line, when 
 1. Create a free account at [trafiklab.se](https://www.trafiklab.se/), make a project and add a key for **Trafiklab Realtime APIs**.
 2. Put it in `trafiklab_key`. Bus stops are looked up by name: `bus_stop` defaults to your station and `bus_city_stop` to the city's *Centralstation*. The log shows which stop was found, e.g. `Trafiklab: bus stop 'Storvreta' is Storvreta (740…)`.
 
-**Calls.** The free key allows 10,000 calls a month. The app only asks Trafiklab when a train is cancelled or the weekend tab to the city is active, caches everything (departures 5–10 minutes, each bus's stops 30 minutes, stop names forever), and stops at 9,000 calls a month. A cancelled morning typically costs a handful of calls, and a weekend day a couple of hundred.
+**Calls.** Bus times are close to live: departures are refreshed every minute (Trafiklab itself updates every 60 seconds) and each bus's stops and arrival time every 2 minutes during a cancellation, every 3 on the weekend tab. At night (00:30–05:00) the weekend tab only asks every 15 minutes. The app only asks Trafiklab when a train is cancelled or the weekend tab to the city is active. A whole weekend day uses about 1,800 calls and a cancelled morning about 350, so a normal month stays around 20,000. Like Trafiklab, the app counts calls over the last 30 days. It never goes over `trafiklab_calls_per_30_days` (80,000 by default), and it slows down past half of it (twice as slow) and past 80 % (four times as slow) so the budget lasts.
 
 The sensor gets the buses as `buses`, and the first one that hasn't left as `next_bus` (`07:00 (115)`) and `next_bus_arrives`. The example notification adds it to the *cancelled* message: *Buss 07:00 (115), framme 07:25.*
 
@@ -282,6 +282,7 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `bus_stop` | *(your station)* | Your bus stop's name as Trafiklab knows it. |
 | `bus_city_stop` | *(city Centralstation)* | The city stop, e.g. `Uppsala Centralstation`. |
 | `bus_window_minutes` | `30` | How far before and after a cancelled train to look for buses (5–90). |
+| `trafiklab_calls_per_30_days` | `80000` | The most Trafiklab calls in any 30 days. Keep it under your key's limit (shown on trafiklab.se). |
 | `mqtt` | `false` | Publish the sensors as MQTT entities. See [MQTT entities](#mqtt-entities). |
 | `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | | Only for a broker that isn't Home Assistant's own Mosquitto app. Leave empty otherwise. |
 
