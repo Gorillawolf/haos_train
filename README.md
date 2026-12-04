@@ -36,6 +36,7 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 - [How it works](#how-it-works)
 - [Early delay prediction](#early-delay-prediction)
 - [Buses when a train is cancelled](#buses-when-a-train-is-cancelled)
+- [Train ahead, confidence and bikes](#train-ahead-confidence-and-bikes)
 - [Weather and leaf fall](#weather-and-leaf-fall)
 - [Monthly report](#monthly-report)
 - [Disruptions, track changes and Swedish](#disruptions-track-changes-and-swedish)
@@ -62,6 +63,9 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
 | **Early warning** | When the train is late at the stations before yours but Trafikverket still says on time, the app shows *Likely ~5 min late*. It learns from 30 days of history how each train usually develops. |
+| **Train ahead** | When the train before yours is late, history says how often yours is too, and by how much. A warning comes before your train has even started. |
+| **Confidence** | Estimates come with a range and a track record: *Likely ~6 min late · usually 4–8 min · right 8 times out of 10*. |
+| **No bikes** | Trains where Trafikverket writes *Ingen cykel* are marked, and an example automation pushes to your phone as soon as one of your usual trains doesn't take bikes. |
 | **Bus instead** | When your train is cancelled, the buses to the city around that time (before and after), with arrival time, delays and cancellations, from Trafiklab's real-time data. On the weekend tab to the city, the next buses too. |
 | **Weather and leaf fall** | SMHI's forecast for your station. The app learns how much snow, leaves on the line, hard frost, strong wind and heavy rain delay your trains, and warns you before the train has even left. |
 | **Traffic disruptions** | Trafikverket's traffic messages for your route, such as *Signalfel mellan Hässleholm och Höör*, when they are actually hitting your trains. Other messages on the line are folded away as background info. |
@@ -147,6 +151,16 @@ A train that is on time upstream is compared with what on-time trains usually en
 **Good to know.** Trafikverket only seems to keep about 5 days of history. The app's log shows a line like `backfill: {'days': 10, 'empty': 50, 'trips': 110, 'errors': 0}` with what it found. Everything the app learns is kept in its own storage, up to `learned_trips_max` trips per trip type (1000 by default, several months of mornings), so the history grows beyond what Trafikverket keeps. Set `history_days` to `0` to turn the backfill off. Learned trips stay in the app's private storage in Home Assistant and are never sent anywhere.
 
 <br clear="right"/>
+
+---
+
+## Train ahead, confidence and bikes
+
+**The train ahead.** On single track a late train often makes the one behind it late too. The app looks at the train that leaves your station before yours (up to an hour before, also before your time window) and, from the day-by-day history it already keeps, at what happened to your train on days when that one was about as late. When the train ahead is late now and your train was usually late too in that situation (4 such days are enough), the card turns amber before your train has even started: *The 06:50 train ahead is +8 min. When it is, this train usually ends up +6 min (late 7 of 9 times).* With fewer days it says how many it has seen so far. The sensor has `train_ahead` and `prediction_method: knock_on`. Days saved before 1.9.0 are used too, so it works from the start.
+
+**Confidence.** Every early estimate is checked against what happened (within 2 minutes counts as right). The card shows the spread and the track record under *Likely ~6 min late*: *usually 4–8 min · right 8 times out of 10*. The track record is for that kind of estimate (train ahead, weather, the train's position…) when there are 5 or more in the last 30 days, otherwise for all of them. Sensor attributes: `prediction_range`, `prediction_confidence` (the text) and `prediction_confidence_percent`. The example notification adds it in brackets.
+
+**Bikes.** Trafikverket writes notes like *Ingen cykel* or *Inga cyklar* on trains with no room for bikes. The app marks those trains with a red 🚲 tag on the card and in the list, and the sensor gets `no_bike`, `bike_note` and `no_bike_usual`: your usual trains today that don't take bikes and haven't left (or the shown train, without usual departures). [`examples/bike_notification.yaml`](examples/bike_notification.yaml) pushes *🚲 Ingen cykel på 07:12* to your phone the moment a new one appears, for both the morning and the evening. It doesn't repeat itself on refreshes or after a restart.
 
 ---
 
@@ -319,7 +333,12 @@ The app creates four sensors. Only the two that match the kind of day are active
 | `predicted_delay_minutes` | `5` | The app's estimate of the delay at your station |
 | `predicted_expected` | `07:17` | The app's estimated departure time |
 | `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on, or `Snow: trains here usually end up +7 min (5 trips)` |
-| `prediction_method` | `same_train` | `weather`, `same_train`, `station`, `per_stop`, `default`, `on_time`, or `outlook` (a weather warning before the train has started) |
+| `prediction_method` | `same_train` | `weather`, `same_train`, `station`, `per_stop`, `default`, `on_time`, `outlook` (a weather warning before the train has started) or `knock_on` (the train ahead is late) |
+| `prediction_range` | `4–8` | Usual spread of the estimate, minutes |
+| `prediction_confidence`, `prediction_confidence_percent` | `usually 4–8 min, right 8 times out of 10`, `80` | How often this kind of estimate was right (within 2 min) in the last 30 days |
+| `train_ahead` | `{planned: "06:50", delay: 8}` | The train before yours from your station |
+| `no_bike`, `bike_note` | `true`, `Ingen cykel` | The shown train doesn't take bikes, and Trafikverket's text |
+| `no_bike_usual` | `["07:12"]` | Your usual trains today that don't take bikes and haven't left |
 | `prediction_accuracy` | `83` | % of early estimates within ±2 min over 30 days (empty until measured) |
 | `prediction_accuracy_trips` | `23` | How many trips that is based on |
 | `track` | `4` | Departure track |

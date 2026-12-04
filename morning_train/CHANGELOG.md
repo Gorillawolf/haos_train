@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0
+- **Train ahead (knock-on).** The app knows the train that leaves your station before yours (up to an hour earlier, also before your window) and learns from the saved day-by-day history how your train does when that one is late. When it is late now, you get *Likely ~N min late* before your train has started, with *The 06:50 train ahead is +8 min. When it is, this train usually ends up +6 min (late 7 of 9 times)*. Works with history saved before this version. New attribute `train_ahead`, method `knock_on`.
+- **Confidence.** Estimates show their spread and track record: *usually 4–8 min · right 8 times out of 10*, per kind of estimate when there are 5 or more in the last 30 days. Weather and train-ahead warnings now count in the accuracy too. New attributes `prediction_range`, `prediction_confidence`, `prediction_confidence_percent`; the example notification includes it.
+- **No bikes.** Trafikverket's *Ingen cykel* / *Inga cyklar* notes (OtherInformation) are shown as a 🚲 tag on the train. New attributes `no_bike`, `bike_note`, `no_bike_usual`, and a new example automation, `examples/bike_notification.yaml`, that pushes to your phone when one of your usual trains doesn't take bikes (no repeats on refresh or restart). Tested end to end in Home Assistant.
+
 ## 1.8.1
 - **Bus times close to live:** departures every minute and each bus's arrival every 2 minutes during a cancellation (every 3 on the weekend tab, every 15 at night).
 - The Trafiklab budget is now counted over the last 30 days, like Trafiklab does, with the new option `trafiklab_calls_per_30_days` (80,000 by default; today's bronze keys allow 100,000). Past half of it the app asks half as often, past 80 % a quarter as often, and it never goes over. A normal month uses about 20,000.

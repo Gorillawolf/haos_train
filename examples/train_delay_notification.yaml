@@ -33,7 +33,9 @@ variables:
         'message': 'Beräknad avgång från Storvreta ' ~ na.get('expected') ~ '.'}] %}
     {% elif lik and (not glik or (p - gp) | abs >= 2) %}
       {% set ns.m = ns.m + [{'id': 'tid', 'title': '🔮 ' ~ ny_planned ~ ' troligen ~' ~ p ~ ' min sen',
-        'message': (na.get('prediction_basis') or '') ~ '. Trafikverket säger fortfarande i tid. Troligen avgång ~' ~ na.get('predicted_expected') ~ '.'}] %}
+        'message': (na.get('prediction_basis') or '')
+          ~ ((' (' ~ na.get('prediction_confidence') ~ ')') if na.get('prediction_confidence') else '')
+          ~ '. Trafikverket säger fortfarande i tid. Troligen avgång ~' ~ na.get('predicted_expected') ~ '.'}] %}
     {% elif ny == 'on_time' and not lik and (gammal in ['delayed', 'cancelled'] or glik) %}
       {% set ns.m = ns.m + [{'id': 'tid', 'title': '✅ ' ~ ny_planned ~ ' går i tid igen',
         'message': 'Avgång från Storvreta ' ~ ny_planned ~ ' som vanligt.'}] %}

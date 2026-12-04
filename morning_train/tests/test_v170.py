@@ -148,7 +148,8 @@ def test_weather_outlook_warns_before_the_train_has_started(make_app, fake, monk
     assert m["likely_late"] is True and m["predicted_delay_minutes"] == 7 and m["predicted_expected"] == "07:27"
     assert m["prediction_method"] == "outlook" and m["prediction_basis"] == "Snow: trains here usually end up +7 min (5 trips)"
     assert m["weather_conditions"] == ["snow"] and m["weather_extra_minutes"] == 7 and m["weather"]["temp"] == -3.0
-    assert app.load_hist().get("_pending", {}).get("morning") is None        # outlooks don't count in accuracy
+    pend = list(app.load_hist()["_pending"]["morning"].values())               # outlooks count in accuracy (1.9.0)
+    assert [(x["method"], x["pred"], x["tv"]) for x in pend] == [("outlook", 7, 0)]
 
 
 def test_no_outlook_while_still_learning(make_app, fake):

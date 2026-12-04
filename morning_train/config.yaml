@@ -1,5 +1,5 @@
 name: "Morning Train"
-version: "1.8.1"
+version: "1.9.0"
 slug: morning_train
 description: "Is my Storvreta → Uppsala train on time? Live from Trafikverket."
 url: "https://github.com/Gorillawolf/haos_train"

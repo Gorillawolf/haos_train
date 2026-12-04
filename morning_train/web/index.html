@@ -69,6 +69,9 @@ summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600;padding:
 .acc b{font-variant-numeric:tabular-nums}
 .err{color:var(--bad);font-size:14px}
 .busalt{border-left:6px solid var(--ok)}
+.conf{font-size:14px;color:var(--mute);margin-top:2px}
+.nob{display:inline-block;background:var(--bad);color:#fff;font-weight:650;font-size:13px;border-radius:8px;padding:1px 8px;margin-left:4px;white-space:nowrap}
+.ahead{margin-top:6px;font-size:14px;color:var(--mute)}
 .brow .t{width:auto;min-width:48px;white-space:nowrap}.brow .t small{font-weight:500;font-size:12px;margin-left:2px}.brow .d{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ln{min-width:40px;text-align:center;font-weight:700;font-size:13px;border-radius:8px;padding:2px 6px;background:var(--ink);color:var(--card)}
 .ln.cancelled{background:var(--bad);text-decoration:line-through}
@@ -108,6 +111,9 @@ const I18N={
   near:'Traffic info on the line, not affecting your trains right now ({n})',
   report:'Monthly report',ontimep:'on time',rtrips:'{n} trips',ravg:'average +{a} min',rcanc:'{n} cancelled',rcanc1:'1 cancelled',
   ryours:'Your departures',rall:'All trains',
+  rng:'usually {a}–{b} min',right:'right {n} times out of 10',
+  knock:'The {x} train ahead is <b>+{d} min</b>. When it is, this train usually ends up <b>+{n} min</b> (late {l} of {s} times).',
+  ahead:'Train ahead ({x}): +{d} min',aheadl:'learning what it means: {n} of {m} times so far',
   busalt:'Bus instead, around {t}',busnext:'Buses to {x}',busarr:'arr. {x} {t}',busstop:'stop {p}',
   buserr:'Bus times unavailable',busnone:'No buses at this time.'},
  sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
@@ -130,6 +136,9 @@ const I18N={
   near:'Trafikinfo på linjen som inte påverkar dina tåg just nu ({n})',
   report:'Månadsrapport',ontimep:'i tid',rtrips:'{n} tåg',ravg:'snitt +{a} min',rcanc:'{n} inställda',rcanc1:'1 inställt',
   ryours:'Dina avgångar',rall:'Alla tåg',
+  rng:'oftast {a}–{b} min',right:'rätt {n} av 10 gånger',
+  knock:'Tåget {x} före är <b>+{d} min</b>. Då brukar det här tåget bli <b>+{n} min</b> (sent {l} av {s} gånger).',
+  ahead:'Tåget före ({x}): +{d} min',aheadl:'lär sig vad det betyder: {n} av {m} gånger hittills',
   busalt:'Buss i stället, runt {t}',busnext:'Bussar till {x}',busarr:'framme {x} {t}',busstop:'läge {p}',
   buserr:'Busstider saknas',busnone:'Inga bussar den här tiden.'}};
 let LANG='en';
@@ -206,7 +215,21 @@ function reportCard(rep){
 }
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
-const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
+const bikeTag=x=>x.no_bike?` <span class="nob" title="${esc(x.bike)}">🚲 ${esc(x.bike)}</span>`:'';
+function confLine(p){
+  if(!p)return '';
+  const bits=[];
+  if(p.range&&p.range[0]!==p.range[1])bits.push(tx('rng',{a:p.range[0],b:p.range[1]}));
+  if(p.confidence)bits.push(tx('right',{n:p.confidence.right}));
+  return bits.length?`<div class="conf">${bits.join(' · ')}</div>`:'';
+}
+function aheadLine(f){
+  const a=f.ahead;
+  if(!a||a.delay<2||(f.prediction&&f.prediction.method==='knock_on'))return '';
+  const k=f.knock_on,learn=k&&k.typical==null?` · ${tx('aheadl',{n:k.samples,m:k.needed})}`:'';
+  return `<div class="ahead">🚆 ${tx('ahead',{x:esc(a.planned),d:a.delay})}${learn}</div>`;
+}
+const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}${bikeTag(x)}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
 function render(d){
   LAST=d;LANG=I18N[d.lang]?d.lang:'en';document.documentElement.lang=LANG;
   const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
@@ -222,7 +245,9 @@ function render(d){
     const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
       :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
     let basis='';
-    if(p&&!f.departed&&p.method==='outlook'){
+    if(p&&!f.departed&&p.method==='knock_on'){
+      basis=`<div class="basis">${tx('knock',{x:esc(p.ahead),d:p.ahead_delay,n:p.delay,l:p.late,s:p.samples})}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+    }else if(p&&!f.departed&&p.method==='outlook'){
       const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
       basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
     }else if(p&&!f.departed){
@@ -237,8 +262,8 @@ function render(d){
     const trk=f.track?(f.track_changed?` · <span class="trk">${tx('moved')}: ${tx('track',{x:esc(f.track)})}</span>${f.previous_track?` (${tx('was',{x:esc(f.previous_track)})})`:''}`:` · ${tx('track',{x:esc(f.track)})}`):'';
     h+=`<div class="card hero" style="--tint:var(${tint})">${route}
     <div class="big">${big}</div>
-    <div class="status">${txt}</div>
-    <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}</div>
+    <div class="status">${txt}</div>${likely?confLine(p):''}
+    <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}${bikeTag(f)}</div>${aheadLine(f)}
     ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${wxLine(T.weather)}${basis}</div>`;
     h+=busCard(T.bus)+alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);

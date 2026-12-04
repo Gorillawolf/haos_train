@@ -62,7 +62,8 @@ class FakeTrafikverket:
         return {"timeSeries": [{"time": w.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "data": d}
                                for w, d in self.weather]}
 
-    def train(self, ident, day, seq=SOUTH, actual=None, est=None, dest="U", canceled=False, product="Upptåget"):
+    def train(self, ident, day, seq=SOUTH, actual=None, est=None, dest="U", canceled=False, product="Upptåget",
+              info=None):
         """Add one train. actual/est: {station: minutes late} for TimeAtLocation / EstimatedTimeAtLocation."""
         actual, est = actual or {}, est or {}
         for i, (loc, hm) in enumerate(seq):
@@ -74,6 +75,8 @@ class FakeTrafikverket:
                      "ToLocation": [{"LocationName": dest}], "ProductInformation": [{"Description": product}]}
                 if canceled:
                     x["Canceled"] = True
+                if info:
+                    x["OtherInformation"] = [{"Code": f"ONA{n:03d}", "Description": d} for n, d in enumerate(info)]
                 if loc in actual:
                     x["TimeAtLocation"] = at(day, hm, actual[loc]).isoformat()
                 if loc in est:

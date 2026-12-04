@@ -1,0 +1,34 @@
+alias: "Tåg: ingen cykel"
+description: >-
+  Push till telefonen så fort Trafikverket skriver "Ingen cykel" (eller liknande) på ett av dina vanliga tåg,
+  morgon eller kväll. Appen listar dem i attributet no_bike_usual (bara tåg som inte har gått).
+  Byt notify-tjänsten till din telefon.
+mode: queued
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.morning_train
+      - sensor.evening_train
+    attribute: no_bike_usual
+variables:
+  fore: >-
+    {{ (trigger.from_state.attributes.get('no_bike_usual') or [])
+       if trigger.from_state and trigger.from_state.state not in ['unavailable', 'unknown'] else none }}
+  nya: >-
+    {{ (trigger.to_state.attributes.get('no_bike_usual') or []) | reject('in', fore or []) | list }}
+conditions:
+  # Inte när sensorn just kommer tillbaka (omstart): då vet vi inte vad som redan har skickats
+  - condition: template
+    value_template: "{{ fore is not none and nya | count > 0 }}"
+actions:
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      title: "🚲 Ingen cykel på {{ nya | join(' och ') }}"
+      message: >-
+        Trafikverket: {{ trigger.to_state.attributes.get('bike_note') or 'Ingen cykel' }}.
+        Gäller tåget {{ nya | join(', ') }} från {{ trigger.to_state.attributes.get('from') }}.
+      data:
+        push:
+          interruption-level: time-sensitive
+        apns_headers:
+          apns-collapse-id: "tag-cykel"

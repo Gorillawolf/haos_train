@@ -37,6 +37,8 @@ STR = {
            "basis_outlook": "{c}: trains here usually end up +{d} min ({n} trips)",
            "wx_snow": "Snow", "wx_leaves": "Leaves on the line", "wx_cold": "Hard frost", "wx_wind": "Strong wind",
            "wx_rain": "Heavy rain", "all_trains": "All trains",
+           "usually": "usually {a}–{b} min", "right": "right {n} times out of 10",
+           "basis_knock": "The {x} ahead is +{d} min; then this train is usually +{n} min",
            "months": "January February March April May June July August September October November December"},
     "sv": {"morning": "Morgon", "evening": "Kväll", "to": "mot {x}", "to_tab": "Mot {x}", "all_day": "hela dagen",
            "not_started": "Har inte avgått än", "before": "Längre upp längs linjen, nära {x}",
@@ -46,6 +48,8 @@ STR = {
            "basis_outlook": "{c}: tågen här brukar bli +{d} min ({n} resor)",
            "wx_snow": "Snö", "wx_leaves": "Lövhalka", "wx_cold": "Sträng kyla", "wx_wind": "Hård vind",
            "wx_rain": "Kraftigt regn", "all_trains": "Alla tåg",
+           "usually": "oftast {a}–{b} min", "right": "rätt {n} av 10 gånger",
+           "basis_knock": "Tåget {x} före är +{d} min; då brukar det här bli +{n} min",
            "months": "januari februari mars april maj juni juli augusti september oktober november december"},
 }
 DAY_SV = {"New Year’s Day": "Nyårsdagen", "Epiphany": "Trettondedag jul", "Good Friday": "Långfredagen",
@@ -240,13 +244,27 @@ def observed(stop):
     return None, None
 
 
-def fetch(day, tr):
-    a = datetime.combine(day, hm(tr["start"]), TZ).isoformat()
+NO_BIKE = re.compile(r"\b(ingen|inga|ej|inte)\b[^.,;]{0,20}\bcyk(el|l)|\bcyk(el|l)\w*\b[^.,;]{0,20}\b(ej|inte|ingen)\b"
+                     r"|\bno bikes?\b|\bbikes? not\b", re.I)
+
+
+def bike_note(x):
+    """Trafikverket's text if this train doesn't take bikes (e.g. "Ingen cykel"), else None."""
+    for d in (x.get("OtherInformation") or []) + (x.get("Deviation") or []):
+        text = str(d.get("Description") or "") if isinstance(d, dict) else ""
+        if NO_BIKE.search(text):
+            return text.strip()
+    return None
+
+
+def fetch(day, tr, lead=0):
+    """Departures in the trip's window (and `lead` minutes before it, marked "early", to know the train ahead)."""
+    a = (datetime.combine(day, hm(tr["start"]), TZ) - timedelta(minutes=lead)).isoformat()
     b = datetime.combine(day, hm(tr["end"]), TZ).isoformat()
     frm, to = sig(tr["from"]), sig(tr["to"])
     fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in (
         "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled "
-        "Deviation ProductInformation ToLocation ViaToLocation TrackAtLocation").split())
+        "Deviation OtherInformation ProductInformation ToLocation ViaToLocation TrackAtLocation").split())
     res = query(
         f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
         f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="ActivityType" value="Avgang"/>'
@@ -273,7 +291,9 @@ def fetch(day, tr):
                 "to": str(((x.get("ToLocation") or [{}])[-1] or {}).get("LocationName") or ""),
                 "note": ", ".join(str(d.get("Description") or "") for d in (x.get("Deviation") or [])
                                   if isinstance(d, dict)),
+                "bike": bike_note(x),
             }
+            item["no_bike"] = item["bike"] is not None
         except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
             bad += 1
             continue
@@ -726,6 +746,105 @@ def outlook(key, f, day):
              "range": eff["range"], "per_stop": None, "station": None, "observed": None, "stops_left": None,
              "expected": (planned + timedelta(minutes=eff["typical"])).strftime("%H:%M")}
     return wx, p
+
+
+# ---------------------------------------------------------------- knock-on from the train ahead
+
+AHEAD_GAP = 60      # minutes: a train further ahead than this doesn't count
+
+
+def mark_ahead(trains, early=()):
+    """Give every train the one that leaves your station before it (same direction), if it's within an hour."""
+    pool = sorted([x for x in list(early) + list(trains) if x["status"] != "cancelled"], key=lambda x: x["minutes"])
+    for x in trains:
+        prev = [y for y in pool if y["minutes"] < x["minutes"]]
+        y = prev[-1] if prev else None
+        x["ahead"] = ({"id": y["id"], "planned": y["planned"], "delay": y["delay"], "departed": y["departed"],
+                       "gap": x["minutes"] - y["minutes"]}
+                      if y and x["minutes"] - y["minutes"] <= AHEAD_GAP else None)
+
+
+def ahead_pairs(key, today):
+    """(delay of the train ahead, delay of this train) for finished days, from the saved day-by-day history."""
+    out = []
+    for d, trains in read_hist().get(key, {}).items():
+        if d >= today.isoformat():
+            continue
+        rows = sorted(trains.values(), key=lambda x: x["planned"])
+        for i, x in enumerate(rows):
+            if x["status"] == "cancelled":
+                continue
+            a = x.get("ahead")
+            if isinstance(a, list) and len(a) == 2 and _num(a[0]):
+                out.append((a[0], x["delay"]))
+                continue
+            prev = [y for y in rows[:i] if y["status"] != "cancelled"]      # days saved before 1.9.0
+            if prev:
+                y = prev[-1]
+                gap = (hm(x["planned"]).hour * 60 + hm(x["planned"]).minute) - (hm(y["planned"]).hour * 60 + hm(y["planned"]).minute)
+                if 0 < gap <= AHEAD_GAP:
+                    out.append((y["delay"], x["delay"]))
+    return out
+
+
+def knock_on(key, ahead_delay, today):
+    """What happened to trains whose train ahead was about this late: how many were late too, and by how much."""
+    if ahead_delay < THRESH:
+        return None
+    floor = max(THRESH, ahead_delay // 2)
+    mine = [own for a, own in ahead_pairs(key, today) if a >= floor]
+    out = {"samples": len(mine), "needed": MIN_SAMPLES, "late": sum(o >= THRESH for o in mine),
+           "typical": None, "range": None}
+    if len(mine) >= MIN_SAMPLES:
+        out["typical"] = max(0, round(median(mine)))
+        if len(mine) >= RANGE_SAMPLES:
+            out["range"] = [max(0, round(quantile(mine, .25))), max(0, round(quantile(mine, .75)))]
+    return out
+
+
+def knock_on_prediction(key, f, day, p):
+    """If the train ahead is late now and history says yours then usually is too, an early estimate from that."""
+    a = f.get("ahead")
+    if not a or f["departed"] or f["status"] == "cancelled" or a["delay"] < THRESH:
+        return p, None
+    k = knock_on(key, a["delay"], day)
+    info = k and {**k, "ahead": a["planned"], "ahead_delay": a["delay"]}
+    if k and k["typical"] is not None and k["typical"] >= THRESH and k["typical"] > f["delay"] \
+            and (not p or k["typical"] > p["delay"]):
+        planned = datetime.combine(day, hm(f["planned"]), TZ)
+        p = {"delay": k["typical"], "method": "knock_on", "samples": k["samples"], "range": k["range"],
+             "per_stop": None, "station": None, "observed": None, "stops_left": None,
+             "expected": (planned + timedelta(minutes=k["typical"])).strftime("%H:%M"),
+             "ahead": a["planned"], "ahead_delay": a["delay"], "late": k["late"]}
+    return p, info
+
+
+# ---------------------------------------------------------------- confidence
+
+def confidence(key, method, today):
+    """How often estimates were right (within 2 minutes) over the last 30 days: for this kind of estimate if there
+    are 5 or more, otherwise for all of them."""
+    cut = (today - timedelta(days=ACC_DAYS)).isoformat()
+    rows = [v for v in read_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    same = [r for r in rows if r.get("method") == method]
+    use, scope = (same, "method") if len(same) >= 5 else (rows, "all") if len(rows) >= 5 else (None, None)
+    if not use:
+        return None
+    ok = sum(abs(r["pred"] - r["final"]) <= 2 for r in use)
+    return {"right": round(10 * ok / len(use)), "of": 10, "percent": round(100 * ok / len(use)),
+            "trips": len(use), "scope": scope}
+
+
+def confidence_text(p):
+    if not p:
+        return None
+    bits = []
+    if p.get("range") and p["range"][0] != p["range"][1]:
+        bits.append(T("usually", a=p["range"][0], b=p["range"][1]))
+    c = p.get("confidence")
+    if c:
+        bits.append(T("right", n=c["right"]))
+    return ", ".join(bits) or None
 
 
 # ---------------------------------------------------------------- monthly report
@@ -1435,7 +1554,9 @@ def record(day, key, trains):
     with HIST_LOCK:
         h = load_hist()
         h.setdefault(key, {})[day.isoformat()] = {
-            x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"]} for x in trains}
+            x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"],
+                      **({"ahead": [x["ahead"]["delay"], x["ahead"]["gap"]]} if x.get("ahead") else {})}
+            for x in trains}
         for k in list(h):
             if k.startswith("_"):
                 continue
@@ -1493,6 +1614,9 @@ def sensor_attributes(tr, f):
     wx = f and st.get("weather")
     mon = (st.get("report") or [None])[0]
     bl = ((st.get("bus") or {}).get("list") or []) if f else []
+    picks = usual_list(tr["usual"])
+    nob = sorted(x["planned"] for x in st.get("trains") or []
+                 if x.get("no_bike") and not x["departed"] and (x["planned"] in picks if picks else x is f))
     nb = next((b for b in bl if not b["cancelled"] and not b.get("gone")), None)
     return {
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
@@ -1505,7 +1629,16 @@ def sensor_attributes(tr, f):
         "predicted_expected": (p or {}).get("expected"),
         "prediction_basis": p and (T("basis_outlook", c=T("wx_" + p["condition"]), d=p["delay"], n=p["samples"])
                                    if p["method"] == "outlook" else
+                                   T("basis_knock", x=p["ahead"], d=p["ahead_delay"], n=p["delay"])
+                                   if p["method"] == "knock_on" else
                                    T("basis", d=p["observed"], x=p["station"], n=p["stops_left"])),
+        "prediction_range": p and p.get("range") and f'{p["range"][0]}–{p["range"][1]}',
+        "prediction_confidence_percent": p and (p.get("confidence") or {}).get("percent"),
+        "prediction_confidence": confidence_text(p),
+        "train_ahead": f and f.get("ahead") and {k: f["ahead"][k] for k in ("planned", "delay")},
+        "no_bike": bool(f and f.get("no_bike")),
+        "bike_note": f and f.get("bike"),
+        "no_bike_usual": nob,
         "prediction_method": (p or {}).get("method"),
         "prediction_accuracy": acc.get("app_within_2"), "prediction_accuracy_trips": acc.get("trips", 0),
         "disruption": dis[0]["header"] if dis else None, "disruptions": dis,
@@ -1576,7 +1709,11 @@ def refresh(now):
     for tr in active_trips:
         s = state["trips"][tr["key"]]
         try:
-            trains = fetch(now.date(), tr)
+            lead = AHEAD_GAP if tr in WORK_TRIPS and hm(tr["start"]) >= dtime(1, 0) else 0
+            got = fetch(now.date(), tr, lead)
+            ws = hm(tr["start"]).hour * 60 + hm(tr["start"]).minute
+            trains = [x for x in got if x["minutes"] >= ws] if lead else got
+            mark_ahead(trains, [x for x in got if x["minutes"] < ws] if lead else ())
             mark_tracks(now.date(), trains)
             settle_predictions(tr["key"], now.date(), trains)
             f = focus(trains, now, tr["usual"])
@@ -1594,10 +1731,16 @@ def refresh(now):
                         p = wp                  # train not under way yet: today's weather is the early signal
                 except Exception as e:
                     print(tr["key"], "weather outlook failed:", e)
+                try:
+                    p, f["knock_on"] = knock_on_prediction(tr["key"], f, now.date(), p)
+                except Exception as e:
+                    print(tr["key"], "knock-on failed:", e)
+                if p:
+                    p["confidence"] = confidence(tr["key"], p["method"], now.date())
                 f["prediction"] = p
                 # "Likely late": our prediction says late before Trafikverket's own estimate does
                 f["likely_late"] = bool(p and not f["departed"] and p["delay"] >= THRESH and p["delay"] > f["delay"])
-                if p and not f["departed"] and (p.get("stops_left") or 0) >= 2:
+                if p and not f["departed"] and ((p.get("stops_left") or 0) >= 2 or p["method"] in ("outlook", "knock_on")):
                     note_prediction(tr["key"], now.date(), f, p)
             try:
                 stations = {x["sig"] for x in (route or {}).get("stops", [])} | {sig(tr["from"]), sig(tr["to"])}
