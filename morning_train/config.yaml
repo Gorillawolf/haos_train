@@ -1,5 +1,5 @@
 name: "Morning Train"
-version: "1.7.0"
+version: "1.7.1"
 slug: morning_train
 description: "Is my Storvreta → Uppsala train on time? Live from Trafikverket."
 url: "https://github.com/Gorillawolf/haos_train"
@@ -37,18 +37,18 @@ schema:
   api_key: password
   from_station: str
   to_station: str
-  window_start: str
-  window_end: str
-  usual_departure: str?
+  window_start: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  window_end: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  usual_departure: "match(^ *(([01]?[0-9]|2[0-3]):[0-5][0-9] *([,;] *)?)* *$)?"
   evening_to_station: str
-  evening_start: str
-  evening_end: str
-  evening_usual_departure: str?
-  dayoff_start: str
-  dayoff_end: str
-  delay_threshold_minutes: int
-  delay_growth_per_stop: float
-  history_days: int
+  evening_start: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  evening_end: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  evening_usual_departure: "match(^ *(([01]?[0-9]|2[0-3]):[0-5][0-9] *([,;] *)?)* *$)?"
+  dayoff_start: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  dayoff_end: "match(^([01]?[0-9]|2[0-3]):[0-5][0-9]$)"
+  delay_threshold_minutes: int(0,60)
+  delay_growth_per_stop: float(0,10)
+  history_days: int(0,60)
   learned_trips_max: int(50,20000)
   language: list(en|sv)
   disruptions: bool

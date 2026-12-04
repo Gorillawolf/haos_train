@@ -356,8 +356,9 @@ def test_backfill_disabled_with_zero_days(make_app, fake):
 
 def test_legacy_history_format_is_migrated(make_app, tmp_path):
     app = make_app()
-    (tmp_path / "history.json").write_text(json.dumps({"2026-11-01": {"8000": {"planned": "07:20"}}}))
-    assert app.load_hist() == {"morning": {"2026-11-01": {"8000": {"planned": "07:20"}}}}
+    x = {"planned": "07:20", "delay": 3, "status": "delayed"}
+    (tmp_path / "history.json").write_text(json.dumps({"2026-11-01": {"8000": x}}))
+    assert app.load_hist() == {"morning": {"2026-11-01": {"8000": x}}}
 
 
 def test_record_keeps_60_days_and_leaves_learned_trips_alone(make_app, tmp_path):

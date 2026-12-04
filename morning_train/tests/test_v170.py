@@ -1,5 +1,6 @@
 """Tests for 1.7.0: weather and leaf fall, relevant disruptions, off-day sensors, monthly report."""
 import json
+import urllib.error
 from datetime import date, timedelta
 
 from conftest import SOUTH, at
@@ -248,9 +249,19 @@ def test_mqtt_marks_off_day_trips_offline(make_app, monkeypatch):
     app = make_app(mqtt=True, mqtt_host="127.0.0.1", mqtt_port=broker.port)
     monkeypatch.setattr(app, "_core", lambda *a, **k: None)
     app.publish(app.OFF_TRIPS[0], None, running=False)
-    t = broker.by_topic(expect=2)
+    t = broker.by_topic(expect=3)
     assert t["morning_train/to_uppsala/availability"]["payload"] == "offline"
-    assert "morning_train/to_uppsala/state" not in t                      # nothing to show, so no state at all
+    assert json.loads(t["morning_train/to_uppsala/state"]["payload"]) == {"state": "no_service", "attributes": {}}
+
+
+def test_mqtt_state_is_sent_before_online(make_app):
+    """Found end to end: "online" first made Home Assistant show Friday's retained delay on Monday morning."""
+    app = make_app(mqtt=True)
+    msgs = app.mqtt_messages(app.WORK_TRIPS[0], "on_time", {"planned": "07:20"}, True)
+    topics = [m[0] for m in msgs]
+    assert topics.index("morning_train/morning/state") < topics.index("morning_train/morning/availability")
+    off = app.mqtt_messages(app.WORK_TRIPS[0], "unavailable", {}, False, running=False)
+    assert [m[0] for m in off][-2:] == ["morning_train/morning/state", "morning_train/morning/availability"]
 
 
 def test_refresh_publishes_weekday_trips_as_unavailable_at_weekends(make_app, fake, monkeypatch):
@@ -362,3 +373,174 @@ def test_page_learning_text_in_swedish(server, page_with):
                                         "effect": {"condition": "leaves", "samples": 1, "needed": 4, "extra": None}}
     text, errors = page_with(d)
     assert errors == [] and "Lövhalka" in text and "Lär sig hur lövhalka påverkar dina tåg: 1 av 4 resor hittills." in text
+
+
+# ---------------------------------------------------------------- hardening (1.7.1)
+
+def test_one_malformed_train_does_not_hide_the_others(make_app, fake, capsys):
+    app = make_app()
+    fake.train(8000, D, SOUTH)
+    q = fake.query
+
+    def broken(xml):
+        res = q(xml)
+        if "TrainAnnouncement" in xml and 'name="ActivityType"' in xml:
+            res = {"TrainAnnouncement": [{"AdvertisedTrainIdent": "9999", "ToLocation": 5}] + res["TrainAnnouncement"]}
+        return res
+    app.query = broken
+    app.refresh(NOW)
+    s = app.state["trips"]["morning"]
+    assert s["error"] is None and "8000" in [x["id"] for x in s["trains"]]
+    assert "skipped 1 train(s) with unexpected data" in capsys.readouterr().out
+
+
+def test_unknown_station_gives_a_clear_message(make_app):
+    app = make_app(to_station="Uppsala Centralstation")
+    app.refresh(NOW)
+    assert "no station called 'Uppsala Centralstation'" in app.state["trips"]["morning"]["error"]
+
+
+def test_query_values_are_xml_escaped(make_app, fake):
+    app = make_app()
+    seen = []
+    app.query = lambda xml: seen.append(xml) or {"TrainStation": []}
+    try:
+        app.sig('Ås & "Bro"/><X')
+    except app.TrafikverketError:
+        pass
+    assert 'value="Ås &amp; &quot;Bro&quot;/&gt;&lt;X"' in seen[0]
+    assert app.xa('a"b<c>&') == "a&quot;b&lt;c&gt;&amp;"
+
+
+def test_damaged_history_is_kept_aside_and_the_app_starts_over(make_app, tmp_path, capsys):
+    app = make_app()
+    (tmp_path / "history.json").write_text('{"morning": {"2026-11-01": ')
+    assert app.load_hist() == {}
+    kept = list(tmp_path.glob("history.json.broken-*"))
+    assert len(kept) == 1 and kept[0].read_text().startswith('{"morning"')
+    assert "was damaged" in capsys.readouterr().out
+    app.record(D, "morning", [{"id": "1", "planned": "07:20", "delay": 0, "status": "on_time"}])
+    assert app.history_view("morning")[0]["status"] == "on_time"
+
+
+def test_odd_entries_in_history_are_ignored(make_app, tmp_path):
+    app = make_app()
+    (tmp_path / "history.json").write_text(json.dumps({
+        "morning": {"2026-11-01": [], "2026-11-02": {"1": {"planned": "07:20"}, "2": "x",
+                                                      "3": {"planned": "07:20", "delay": 4, "status": "delayed"}},
+                    "garbage": {}},
+        "evening": [],
+        "_trips": {"morning": {"a": {"final": "x"}, "b": {"id": "1", "date": "2026-11-02", "final": 3, "up": {"Tp": [1, 3]}}}},
+        "_weather": {"2026-11-02T07": "snow", "2026-11-02T08": ["snow"]},
+        "_months": {"morning": {"2026-01": {"07:20": {"n": "many"}}}}}))
+    h = app.load_hist()
+    assert h["morning"] == {"2026-11-02": {"3": {"planned": "07:20", "delay": 4, "status": "delayed"}}}
+    assert "evening" not in h and list(h["_trips"]["morning"]) == ["b"]
+    assert h["_weather"] == {"2026-11-02T08": ["snow"]} and h["_months"]["morning"]["2026-01"] == {}
+    assert [r["status"] for r in app.history_view("morning")] == ["delayed"]
+    for v in ([], None, 5, "x"):
+        (tmp_path / "history.json").write_text(json.dumps(v))
+        assert app.load_hist() == {}
+
+
+def test_smhi_rows_with_odd_values_are_skipped(make_app, fake):
+    app = make_app()
+    fake.hour(at(D, "07:00"), air_temperature="cold", wind_speed=True)
+    fake.hour(at(D, "08:00"))
+    s0 = fake.smhi
+    app.get_json = lambda url: (lambda d: {"timeSeries": [{"time": "nonsense", "data": {}}, {"time": 5}, "x"] + d["timeSeries"]})(s0(url))
+    rows = app.forecast()
+    assert len(rows) == 2 and "air_temperature" not in rows[0][1] and "wind_speed" not in rows[0][1]
+
+
+# ---------------------------------------------------------------- the web server
+
+def _get(url, path="", headers=None):
+    import urllib.request
+    req = urllib.request.Request(url.rstrip("/") + "/" + path, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def test_security_headers_and_no_server_banner(server):
+    app, url = server
+    code, h, body = _get(url)
+    assert code == 200 and b"<html" in body.lower()
+    assert h["X-Content-Type-Options"] == "nosniff" and "frame-ancestors 'self'" in h["Content-Security-Policy"]
+    assert "default-src 'none'" in h["Content-Security-Policy"] and h["Cache-Control"] == "no-store"
+    assert "Python" not in h.get("Server", "")
+    code, h, body = _get(url, "api/status")
+    assert code == 200 and h["Content-Type"] == "application/json" and "k" not in json.loads(body).get("trips", {})
+
+
+def test_no_secrets_in_the_status_answer(server):
+    app, url = server
+    _, _, body = _get(url, "api/status")
+    assert app.KEY and app.KEY.encode() not in body
+
+
+def test_paths_never_reach_the_file_system(server):
+    app, url = server
+    for path in ("../config.yaml", "..%2f..%2fetc%2fpasswd", "web/../app.py", "options.json"):
+        code, _, body = _get(url, path)
+        assert code == 200 and b"api_key" not in body and b"root:" not in body and b"<html" in body.lower()
+
+
+def test_only_the_ingress_gateway_may_connect(make_app):
+    app = make_app()
+    app.INGRESS = "172.30.32.2"
+    for client, code in (("10.0.0.9", 403), ("172.30.33.5", 403), ("172.30.32.2", 200), ("127.0.0.1", 200)):
+        h = app.H.__new__(app.H)
+        h.client_address = (client, 1)
+        h.path = "/"
+        sent = {}
+        h._send = lambda c, body, ctype, sent=sent: sent.update(code=c)
+        h._get = lambda sent=sent: sent.update(code=200)
+        h.do_GET()
+        assert sent["code"] == code, client
+
+
+def test_page_request_errors_answer_500_without_details(make_app):
+    app = make_app()
+    h = app.H.__new__(app.H)
+    h.client_address = ("127.0.0.1", 1)
+    sent = {}
+    h._send = lambda c, body, ctype: sent.update(code=c, body=body)
+
+    def boom():
+        raise RuntimeError("secret detail")
+    h._get = boom
+    h.do_GET()
+    assert sent["code"] == 500 and b"secret" not in sent["body"]
+
+
+def test_usual_departures_are_normalised(make_app):
+    app = make_app()
+    assert app.usual_list("6:42; 07:12 ,7:42") == ["06:42", "07:12", "07:42"]
+    assert app.usual_list("") == []
+
+
+def test_manifest_rejects_bad_times(make_app):
+    import re, yaml, pathlib
+    schema = yaml.safe_load((pathlib.Path(__file__).parents[1] / "config.yaml").read_text())["schema"]
+    t = re.search(r"match\((.*)\)$", schema["window_start"]).group(1)
+    u = re.search(r"match\((.*)\)\?$", schema["usual_departure"]).group(1)
+    assert all(re.match(t, v) for v in ("06:30", "6:30", "23:59")) and not any(re.match(t, v) for v in ("24:00", "6:30am", ""))
+    assert all(re.match(u, v) for v in ("06:42,07:12", "6:42; 7:12", "")) and not re.match(u, "garbage")
+
+
+def test_weather_warning_alone_does_not_make_an_event_relevant(make_app, fake):
+    """Found end to end: the snow outlook made an unrelated Arlanda event a red disruption."""
+    app = make_app()
+    _trips(app, 4, 0, [])
+    _trips(app, 5, 7, ["snow"], start=10)
+    fake.hour(at(D, "07:00"), **SNOWY)
+    fake.train(8000, D, SOUTH)
+    fake.message("Gävle-Arlanda-Stockholm", ["Sva", "U"], at(D, "04:00"), expected_end=at(D, "23:00"))
+    app.refresh(at(D, "06:10"))
+    s = app.state["trips"]["morning"]
+    assert app.focus(s["trains"], at(D, "06:10"))["likely_late"] is True
+    assert s["disruptions"] == [] and [d["header"] for d in s["nearby"]] == ["Gävle-Arlanda-Stockholm"]

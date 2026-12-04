@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.1
+Found by a full test round: fuzzing with broken Trafikverket, SMHI and history data, a performance test with a year of history, and an end-to-end run with the real app, Mosquitto and Home Assistant 2026.2 with the example notification automation.
+
+- **Fix: no stale notification on Monday morning.** With MQTT, a weekday sensor coming back after the weekend briefly showed Friday's retained state, so the notification automation could repeat Friday's delay. The state is now sent before the sensor comes online, and the retained state is cleared when it goes offline.
+- **Fix:** a weather warning on its own no longer turns an unrelated traffic event into a red disruption and a 🚧 notification. Only real delays and cancellations (or a live estimate from the train's position) do.
+- **Fix:** a damaged or hand-edited history file could make the page fail to load. The history is now checked when it's read, written safely (fsync), and a damaged file is kept aside as `history.json.broken-…`.
+- **Fix:** one malformed train from Trafikverket made the whole trip show an error. Such trains are now skipped (and counted in the log). The same goes for odd rows in SMHI's forecast.
+- A station name Trafikverket doesn't know now says *no station called 'X' at Trafikverket, check the spelling* instead of *IndexError*.
+- Usual departures like `7:12` or `06:42; 07:12` now match the timetable's `07:12`.
+- **Security:** the page only answers Home Assistant's ingress gateway, with a Content Security Policy, `nosniff` and no-referrer headers, no Python version in the server header, and a generic error instead of internal details. Values in Trafikverket queries are XML-escaped.
+- **Options are validated:** times must look like `06:30`, usual departures like `06:42,07:12`, and `delay_threshold_minutes` (0–60), `delay_growth_per_stop` (0–10) and `history_days` (0–60) have limits.
+- Faster: the history file is parsed once per change instead of on every lookup (a refresh with a full year of history went from about 0.5 to 0.25 seconds).
+
 ## 1.7.0
 - **Weather and leaf fall.** The app gets SMHI's open forecast for your station (no key) and recognises snow, leaves on the line (Trafikverket's leaf-slip season, weeks 36–46, with damp rails or wind), hard frost, strong wind and heavy rain. Learned trips are tagged with their weather, and once there are enough trips the app shows how much later your trains usually are in that weather, uses trips in the same weather first for the live estimate, and warns *Likely ~N min late* before the train has started (`prediction_method: outlook`). New option `weather` (on by default). New attributes `weather`, `weather_conditions`, `weather_extra_minutes`.
 - **Disruptions only when they hit you.** An event now only counts as a disruption when it is active during the rest of today's travel window and your trains are late, likely late or cancelled. Trafikverket often marks whole lines as affected (the Arlanda power fault on 3 December listed Storvreta), so everything else is shown as a grey *Traffic info on the line* row and in the new `nearby_disruptions` attribute. Planned works that start later in your window are included.

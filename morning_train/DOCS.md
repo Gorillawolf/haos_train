@@ -72,6 +72,10 @@ With `mqtt: true` the sensors are published over MQTT as a *Morning Train* devic
 
 On Saturdays, Sundays and Swedish public holidays (Christmas Eve, Midsummer Eve and New Year's Eve included) the app shows all-day departures in both directions instead of the commute windows.
 
+## Security
+
+The page only answers Home Assistant's ingress (open it from the sidebar), with strict security headers. The API key and MQTT password are never logged or shown. Unexpected data from Trafikverket or SMHI is skipped instead of breaking the app, and a damaged history file is kept aside as `history.json.broken-…`.
+
 ## Troubleshooting
 
 Open the **Log** tab. A wrong API key or station name shows up there as an error from Trafikverket.

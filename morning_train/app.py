@@ -2,6 +2,7 @@ import json, os, re, socket, ssl, struct, threading, time, urllib.error, urllib.
 from datetime import date, datetime, timedelta, time as dtime
 from zoneinfo import ZoneInfo
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from xml.sax.saxutils import escape
 
 TZ = ZoneInfo("Europe/Stockholm")
 API = "https://api.trafikinfo.trafikverket.se/v2/data.json"
@@ -167,13 +168,21 @@ def query(xml):
     return res
 
 
+def xa(v):
+    """A value for an XML attribute in a Trafikverket query (names like "A & B", and nothing can break out)."""
+    return escape(str(v), {'"': "&quot;"})
+
+
 def sig(name):
     if name not in sigs:
         res = query(
-            f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
-            f'<FILTER><EQ name="AdvertisedLocationName" value="{name}"/></FILTER>'
+            f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
+            f'<FILTER><EQ name="AdvertisedLocationName" value="{xa(name)}"/></FILTER>'
             f'</QUERY></REQUEST>')
-        row = res["TrainStation"][0]
+        rows = res.get("TrainStation") or []
+        if not rows:
+            raise TrafikverketError(f"no station called '{name}' at Trafikverket, check the spelling (e.g. 'Uppsala C')")
+        row = rows[0]
         sigs[name] = row["LocationSignature"]
         counties[row["LocationSignature"]] = row.get("CountyNo") or []
         if _point(row):
@@ -195,14 +204,17 @@ def _point(row):
 def name_of(codes):
     miss = [c for c in set(codes) if c not in names]
     if miss:
-        eqs = "".join(f'<EQ name="LocationSignature" value="{c}"/>' for c in miss)
+        eqs = "".join(f'<EQ name="LocationSignature" value="{xa(c)}"/>' for c in miss)
         try:
             res = query(
-                f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
+                f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
                 f'<FILTER><OR>{eqs}</OR></FILTER></QUERY></REQUEST>')
-            for r in res.get("TrainStation", []):
-                names[r["LocationSignature"]] = r["AdvertisedLocationName"]
-                counties[r["LocationSignature"]] = r.get("CountyNo") or []
+            for r in res.get("TrainStation") or []:
+                try:
+                    names[r["LocationSignature"]] = str(r["AdvertisedLocationName"])
+                    counties[r["LocationSignature"]] = r.get("CountyNo") or []
+                except (KeyError, TypeError):
+                    continue
         except Exception as e:
             print("name lookup failed:", e)
     return {c: names.get(c, c) for c in codes}
@@ -234,30 +246,39 @@ def fetch(day, tr):
         "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled "
         "Deviation ProductInformation ToLocation ViaToLocation TrackAtLocation").split())
     res = query(
-        f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
+        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
         f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="ActivityType" value="Avgang"/>'
-        f'<EQ name="LocationSignature" value="{frm}"/><EQ name="Advertised" value="true"/>'
+        f'<EQ name="LocationSignature" value="{xa(frm)}"/><EQ name="Advertised" value="true"/>'
         f'<GTE name="AdvertisedTimeAtLocation" value="{a}"/><LTE name="AdvertisedTimeAtLocation" value="{b}"/>'
         f'</AND></FILTER>{fields}</QUERY></REQUEST>')
-    out, seen = [], set()
-    for x in res.get("TrainAnnouncement", []):
-        dest = [l["LocationName"] for l in (x.get("ToLocation") or []) + (x.get("ViaToLocation") or [])]
-        ident = x["AdvertisedTrainIdent"]
-        if to not in dest or ident in seen:
+    out, seen, bad = [], set(), 0
+    for x in res.get("TrainAnnouncement") or []:
+        try:
+            dest = [l["LocationName"] for l in (x.get("ToLocation") or []) + (x.get("ViaToLocation") or [])]
+            ident = str(x["AdvertisedTrainIdent"])
+            if to not in dest or ident in seen:
+                continue
+            adv, est, act = t(x["AdvertisedTimeAtLocation"]), t(x.get("EstimatedTimeAtLocation")), t(x.get("TimeAtLocation"))
+            real = act or est or adv
+            delay = max(0, round((real - adv).total_seconds() / 60))
+            status = "cancelled" if x.get("Canceled") is True else ("delayed" if delay >= THRESH else "on_time")
+            track = x.get("TrackAtLocation")
+            item = {
+                "id": ident, "planned": adv.strftime("%H:%M"), "expected": real.strftime("%H:%M"),
+                "minutes": int((adv.hour * 60 + adv.minute)), "delay": delay, "status": status,
+                "departed": bool(act), "track": str(track) if isinstance(track, (str, int)) else None,
+                "product": str(((x.get("ProductInformation") or [{}])[0] or {}).get("Description") or "Train"),
+                "to": str(((x.get("ToLocation") or [{}])[-1] or {}).get("LocationName") or ""),
+                "note": ", ".join(str(d.get("Description") or "") for d in (x.get("Deviation") or [])
+                                  if isinstance(d, dict)),
+            }
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
+            bad += 1
             continue
         seen.add(ident)
-        adv, est, act = t(x["AdvertisedTimeAtLocation"]), t(x.get("EstimatedTimeAtLocation")), t(x.get("TimeAtLocation"))
-        real = act or est or adv
-        delay = max(0, round((real - adv).total_seconds() / 60))
-        status = "cancelled" if x.get("Canceled") else ("delayed" if delay >= THRESH else "on_time")
-        out.append({
-            "id": ident, "planned": adv.strftime("%H:%M"), "expected": real.strftime("%H:%M"),
-            "minutes": int((adv.hour * 60 + adv.minute)), "delay": delay, "status": status,
-            "departed": bool(act), "track": x.get("TrackAtLocation"),
-            "product": (x.get("ProductInformation") or [{}])[0].get("Description", "Train"),
-            "to": (x.get("ToLocation") or [{}])[-1].get("LocationName", ""),
-            "note": ", ".join(d.get("Description", "") for d in (x.get("Deviation") or [])),
-        })
+        out.append(item)
+    if bad:
+        print(f"{tr['key']}: skipped {bad} train(s) with unexpected data from Trafikverket")
     nm = name_of([x["to"] for x in out])
     for x in out:
         x["to"] = nm.get(x["to"], x["to"])
@@ -271,17 +292,23 @@ def route_raw(ident, day):
     fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in (
         "LocationSignature ActivityType AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation").split())
     res = query(
-        f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
-        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="AdvertisedTrainIdent" value="{ident}"/>'
+        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
+        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="AdvertisedTrainIdent" value="{xa(ident)}"/>'
         f'<EQ name="Advertised" value="true"/><GTE name="AdvertisedTimeAtLocation" value="{a.isoformat()}"/>'
         f'<LTE name="AdvertisedTimeAtLocation" value="{b.isoformat()}"/></AND></FILTER>{fields}</QUERY></REQUEST>')
     stops, order = {}, []
-    for x in res.get("TrainAnnouncement", []):
-        loc = x["LocationSignature"]
+    for x in res.get("TrainAnnouncement") or []:
+        try:
+            loc, act = x["LocationSignature"], x["ActivityType"]
+            t(x["AdvertisedTimeAtLocation"]), t(x.get("EstimatedTimeAtLocation")), t(x.get("TimeAtLocation"))
+            if not isinstance(loc, str) or act not in ("Avgang", "Ankomst"):
+                continue
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            continue
         if loc not in stops:
             stops[loc] = {}
             order.append(loc)
-        stops[loc][x["ActivityType"]] = x
+        stops[loc][act] = x
     return order, stops
 
 
@@ -454,6 +481,8 @@ def save_hist(h):
     tmp = HIST + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(h, fh)
+        fh.flush()
+        os.fsync(fh.fileno())        # a power cut must never leave a half-written history behind
     os.replace(tmp, HIST)
 
 
@@ -473,7 +502,7 @@ def save_trip(key, rec):
 
 
 def trips_learned(key):
-    return list(load_hist().get("_trips", {}).get(key, {}).values())
+    return list(read_hist().get("_trips", {}).get(key, {}).values())
 
 
 def backfill(today, days=None, pause=0.5):
@@ -484,7 +513,7 @@ def backfill(today, days=None, pause=0.5):
         d = today - timedelta(days=back)
         for tr in trips_for(d):
             dk = f"{tr['key']}:{d.isoformat()}"
-            if dk in load_hist().get("_backfilled", {}):
+            if dk in read_hist().get("_backfilled", {}):
                 continue
             try:
                 trains = fetch(d, tr)
@@ -597,10 +626,14 @@ def forecast():
         d = get_json(SMHI.format(lat=round(c[0], 4), lon=round(c[1], 4)))
         rows = []
         for e in d.get("timeSeries") or d.get("timeseries") or []:
-            tm, data = e.get("time") or e.get("validTime"), e.get("data")
-            if tm and isinstance(data, dict):
-                when = datetime.fromisoformat(tm.replace("Z", "+00:00")).astimezone(TZ)
-                rows.append((when, {k: v for k, v in data.items() if v != 9999}))
+            try:
+                tm, data = e.get("time") or e.get("validTime"), e.get("data")
+                if isinstance(tm, str) and isinstance(data, dict):
+                    when = datetime.fromisoformat(tm.replace("Z", "+00:00")).astimezone(TZ)
+                    rows.append((when, {k: v for k, v in data.items()
+                                        if isinstance(v, (int, float)) and not isinstance(v, bool) and v != 9999}))
+            except (ValueError, AttributeError, TypeError):
+                continue
         rows.sort(key=lambda r: r[0])
         _wx["rows"] = rows
         if not _wx.get("ok"):
@@ -643,7 +676,7 @@ def weather_at(when):
     if not when:
         return None
     k = (when + timedelta(minutes=30)).strftime("%Y-%m-%dT%H")
-    return load_hist().get("_weather", {}).get(k)
+    return read_hist().get("_weather", {}).get(k)
 
 
 def conditions(when):
@@ -723,7 +756,7 @@ def month_label(m):
 
 def monthly_report(key, usual, today, months=6):
     """Punctuality per month for finished days: your usual departures one by one, and all of them together."""
-    h = load_hist()
+    h = read_hist()
     per = json.loads(json.dumps(h.get("_months", {}).get(key, {})))
     for d, trains in h.get(key, {}).items():
         if d < today.isoformat():
@@ -751,9 +784,9 @@ def train_messages(county_list):
     key = tuple(sorted(county_list))
     if _msg_cache["key"] == key and time.time() - _msg_cache["at"] < 120:
         return _msg_cache["rows"]
-    eqs = "".join(f'<EQ name="CountyNo" value="{c}"/>' for c in key)
+    eqs = "".join(f'<EQ name="CountyNo" value="{xa(c)}"/>' for c in key)
     county = eqs if len(key) == 1 else f"<OR>{eqs}</OR>"
-    res = query(f'<REQUEST><LOGIN authenticationkey="{KEY}"/><QUERY namespace="ols.open" objecttype="OperativeEvent" '
+    res = query(f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY namespace="ols.open" objecttype="OperativeEvent" '
                 f'schemaversion="1.0" orderby="ModifiedDateTime desc" limit="100"><FILTER><AND>{county}'
                 f'<EQ name="EventState" value="1"/></AND></FILTER></QUERY></REQUEST>')
     rows = res.get("OperativeEvent", [])
@@ -849,7 +882,11 @@ def split_disruptions(dis, tr, trains, now):
         planned = datetime.combine(now.date(), hm(x["planned"]), TZ)
         return not x["departed"] or now - planned <= timedelta(minutes=30)
 
-    hit = any(x["status"] in ("delayed", "cancelled") or x.get("likely_late") for x in trains if current(x))
+    def hurt(x):    # a weather-only warning says nothing about this event, so it doesn't count
+        live_late = x.get("likely_late") and (x.get("prediction") or {}).get("method") != "outlook"
+        return x["status"] in ("delayed", "cancelled") or live_late
+
+    hit = any(hurt(x) for x in trains if current(x))
     rel, near = [], []
     for d in dis:
         a, b = t(d.get("_from")), t(d.get("_to"))
@@ -902,7 +939,7 @@ def note_prediction(key, day, x, p):
 
 def settle_predictions(key, day, trains):
     """When a train with a remembered estimate has left, store how the estimate turned out."""
-    g = load_hist().get("_pending", {}).get(key, {})
+    g = read_hist().get("_pending", {}).get(key, {})
     done = [(f"{day.isoformat()}:{x['id']}", x) for x in trains
             if x["departed"] and x["status"] != "cancelled" and f"{day.isoformat()}:{x['id']}" in g]
     if not done:
@@ -923,7 +960,7 @@ def settle_predictions(key, day, trains):
 def accuracy(key, today):
     """How often the early estimate, and Trafikverket's own estimate at the same moment, were within 2 minutes."""
     cut = (today - timedelta(days=ACC_DAYS)).isoformat()
-    rows = [v for v in load_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    rows = [v for v in read_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
     if not rows:
         return {"trips": 0, "days": ACC_DAYS}
     n = len(rows)
@@ -1027,9 +1064,12 @@ def mqtt_messages(tr, state_, attrs, with_config, running=True):
                "device": {"identifiers": ["morning_train"], "name": "Morning Train",
                           "manufacturer": "Trafikverket open data", "model": "Home Assistant app"}}
         msgs.append((f"homeassistant/sensor/morning_train/{tr['key']}/config", json.dumps(cfg), True))
+    # State before "online": Home Assistant must never show the previous day's retained state when the sensor comes
+    # back (that briefly showed Friday's delay on Monday morning and the notification automation fired on it).
+    # Going offline also replaces the retained state, so nothing stale is left on the broker.
+    msgs.append((f"{base}/state", json.dumps({"state": state_ if running else "no_service",
+                                              "attributes": attrs if running else {}}), True))
     msgs.append((f"{base}/availability", "online" if running else "offline", True))
-    if running:
-        msgs.append((f"{base}/state", json.dumps({"state": state_, "attributes": attrs}), True))
     return msgs
 
 
@@ -1043,14 +1083,89 @@ def _core(method, path, body=None):
     urllib.request.urlopen(req, timeout=10)
 
 
+_DAY = re.compile(r"\d{4}-\d\d-\d\d$")
+_STATUS = ("on_time", "delayed", "cancelled")
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _clean_hist(h):
+    """Keep only well-formed entries, so a damaged or hand-edited file can't break the page or the learning."""
+    if not isinstance(h, dict):
+        return {}
+    if h and all(isinstance(k, str) and _DAY.match(k) for k in h):
+        h = {"morning": h}                                            # 1.0 format
+    out = {}
+    for k, v in h.items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        if k == "_trips":
+            out[k] = {key: {i: r for i, r in g.items()
+                            if isinstance(r, dict) and _num(r.get("final")) and isinstance(r.get("up"), dict)
+                            and isinstance(r.get("date"), str)
+                            and all(isinstance(u, list) and len(u) == 2 and _num(u[0]) and _num(u[1])
+                                    for u in r["up"].values())
+                            and isinstance(r.get("wx", []), list)}
+                      for key, g in v.items() if isinstance(g, dict)}
+        elif k == "_months":
+            out[k] = {key: {m: {p: r for p, r in rows.items() if isinstance(r, dict)
+                                and all(_num(r.get(f)) for f in ("n", "on_time", "delayed", "cancelled", "delay_sum", "max"))}
+                            for m, rows in g.items() if isinstance(rows, dict)}
+                      for key, g in v.items() if isinstance(g, dict)}
+        elif k == "_weather":
+            out[k] = {hr: fl for hr, fl in v.items() if isinstance(fl, list) and all(isinstance(x, str) for x in fl)}
+        elif k in ("_pending", "_accuracy"):
+            out[k] = {key: {i: r for i, r in g.items() if isinstance(r, dict) and isinstance(r.get("date"), str)}
+                      for key, g in v.items() if isinstance(g, dict)}
+        elif k.startswith("_"):
+            out[k] = v
+        else:
+            out[k] = {d: {i: x for i, x in trains.items()
+                          if isinstance(x, dict) and isinstance(x.get("planned"), str)
+                          and x.get("status") in _STATUS and _num(x.get("delay"))}
+                      for d, trains in v.items() if isinstance(d, str) and _DAY.match(d) and isinstance(trains, dict)}
+    return out
+
+
+_read_cache = {"sig": None, "h": {}}
+
+
+def read_hist():
+    """History for reading only (never modify it): parsed once per change of the file instead of on every lookup.
+    Writers use load_hist(), which gives them their own copy."""
+    try:
+        st = os.stat(HIST)
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return {}
+    if _read_cache["sig"] != key:
+        _read_cache["h"] = load_hist()
+        _read_cache["sig"] = key
+    return _read_cache["h"]
+
+
 def load_hist():
     try:
-        h = json.load(open(HIST))
-    except Exception:
+        with open(HIST) as fh:
+            raw = fh.read()
+    except FileNotFoundError:
         return {}
-    if h and all(re.match(r"\d{4}-\d\d-\d\d$", k) for k in h):
-        h = {"morning": h}
-    return h
+    except OSError as e:
+        print("history: can't read", e)
+        return {}
+    try:
+        return _clean_hist(json.loads(raw))
+    except ValueError:
+        # Keep the damaged file for inspection instead of silently starting over on top of it.
+        bad = f"{HIST}.broken-{datetime.now(TZ):%Y%m%d-%H%M%S}"
+        try:
+            os.replace(HIST, bad)
+            print(f"history: {HIST} was damaged and is kept as {bad}; starting a new history")
+        except OSError:
+            pass
+        return {}
 
 
 def record(day, key, trains):
@@ -1071,7 +1186,15 @@ def record(day, key, trains):
 
 
 def usual_list(usual):
-    return [u.strip() for u in (usual or "").replace(";", ",").split(",") if u.strip()]
+    """ "6:42; 07:12" -> ["06:42", "07:12"] (same form as the timetable)."""
+    out = []
+    for u in (usual or "").replace(";", ",").split(","):
+        m = re.match(r"^\s*(\d{1,2}):(\d\d)\s*$", u)
+        if m:
+            out.append(f"{int(m.group(1)):02d}:{m.group(2)}")
+        elif u.strip():
+            out.append(u.strip())
+    return out
 
 
 def focus(trains, now, usual=""):
@@ -1089,7 +1212,7 @@ def focus(trains, now, usual=""):
 
 
 def history_view(key, usual=""):
-    h, rows = load_hist().get(key, {}), []
+    h, rows = read_hist().get(key, {}), []
     for d in sorted(h)[-14:]:
         ts = list(h[d].values())
         order = {"cancelled": 2, "delayed": 1, "on_time": 0}
@@ -1250,11 +1373,40 @@ def poll():
         time.sleep(60 if active(now) else 600)
 
 
+INGRESS = os.environ.get("INGRESS_GATEWAY", "172.30.32.2")   # Home Assistant's ingress proxy
+CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+
+
 class H(BaseHTTPRequestHandler):
+    server_version = "MorningTrain"
+    sys_version = ""
+
     def log_message(self, *a):
         pass
 
+    def _send(self, code, body, ctype):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        if INGRESS and self.client_address[0] not in (INGRESS, "127.0.0.1", "::1"):
+            # Only Home Assistant's ingress may open the page (Home Assistant checks the login there).
+            return self._send(403, b"Forbidden", "text/plain; charset=utf-8")
+        try:
+            self._get()
+        except Exception as e:
+            print("page request failed:", type(e).__name__, e)
+            self._send(500, json.dumps({"error": "internal error"}).encode(), "application/json")
+
+    def _get(self):
         if self.path.split("?")[0].endswith("/api/status"):
             now = datetime.now(TZ)
             off, label = day_off(now.date())
@@ -1271,12 +1423,9 @@ class H(BaseHTTPRequestHandler):
                         "now_min": now.hour * 60 + now.minute, "updated": state["updated"]}
             body, ctype = json.dumps(data).encode(), "application/json"
         else:
-            body, ctype = open(os.path.join(WEB, "index.html"), "rb").read(), "text/html; charset=utf-8"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+            with open(os.path.join(WEB, "index.html"), "rb") as fh:
+                body, ctype = fh.read(), "text/html; charset=utf-8"
+        self._send(200, body, ctype)
 
 
 if __name__ == "__main__":

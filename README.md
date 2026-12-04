@@ -46,6 +46,7 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 - [What the page shows](#what-the-page-shows)
 - [Weekends and public holidays](#weekends-and-public-holidays)
 - [Troubleshooting](#troubleshooting)
+- [Security and privacy](#security-and-privacy)
 - [Development](#development)
 
 ---
@@ -408,7 +409,21 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | Log says `MQTT publish failed` | The broker isn't reachable or refused the login. Check that the Mosquitto app runs, or the `mqtt_` options. The sensors keep working the old way meanwhile. |
 | Log says `SMHI weather failed` | SMHI couldn't be reached. The app retries every 5 minutes and works without weather meanwhile. `SMHI weather: N forecast hours for …` means it works. |
 | A traffic message is in the grey row, not the red card | Your trains aren't late or cancelled right now, so it isn't hitting you. It moves to the red card if they are. |
+| Log says `history: … was damaged and is kept as …` | The history file couldn't be read (for example after a crash). The app keeps the old file and starts a new history. |
+| The page says *403 Forbidden* | It was opened directly on port 8099. Open it from the sidebar instead, which goes through Home Assistant's login. |
 | Main card shows the wrong train | Set `usual_departure` to your train's exact timetabled time, for example `07:12`. |
+
+---
+
+## Security and privacy
+
+- **Only Home Assistant can open the page.** The app's web server answers only Home Assistant's ingress proxy, which checks your login first. Other apps on the same internal network get *403 Forbidden*. The page sends strict security headers (a Content Security Policy that blocks loading or sending anything to other sites, `nosniff`, no referrer).
+- **Secrets stay put.** The API key and MQTT password are password fields in the configuration, are only sent to Trafikverket and your broker, never appear in the log, the page or the sensors.
+- **External text is handled as text.** Station names, train data and traffic messages from Trafikverket are escaped on the page and in the queries sent to Trafikverket, so odd characters can't change either.
+- **Damaged data can't take the page down.** Unexpected data from Trafikverket or SMHI is skipped train by train, the history file is written safely (a power cut can't leave it half-written) and checked when it's read. If it's ever damaged it is kept aside as `history.json.broken-…` and a new one is started.
+- **Options are checked.** Times must look like `06:30`, usual departures like `06:42,07:12`, and numbers are limited to sensible ranges, so a typo is caught when you save instead of when the app runs.
+- **Nothing to install.** The app uses only Python's standard library, so there are no third-party packages to trust or update.
+- **Your data stays at home.** Learned trips and history are kept in the app's own storage in Home Assistant. The app only talks to Trafikverket, SMHI and your own Home Assistant.
 
 ---
 
