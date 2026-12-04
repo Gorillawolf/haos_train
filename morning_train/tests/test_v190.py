@@ -237,3 +237,15 @@ def test_page_train_ahead_while_learning_in_swedish(server, page_with):
                                           knock_on={"samples": 2, "needed": 4, "typical": None})
     text, errors = page_with(d)
     assert errors == [] and "🚆 Tåget före (06:50): +8 min · lär sig vad det betyder: 2 av 4 gånger hittills" in text
+
+
+def test_every_option_has_a_label_in_english_and_swedish():
+    import pathlib, yaml
+    root = pathlib.Path(__file__).parents[1]
+    cfg = yaml.safe_load((root / "config.yaml").read_text())
+    for lang in ("en", "sv"):
+        conf = yaml.safe_load((root / "translations" / f"{lang}.yaml").read_text())["configuration"]
+        assert set(conf) == set(cfg["schema"]), lang
+        assert all(v["name"] for v in conf.values())
+    # the bus settings are always in the form, not hidden as unused optional options
+    assert all(k in cfg["options"] for k in ("trafiklab_key", "bus_lines", "bus_stop", "bus_city_stop"))

@@ -1,0 +1,87 @@
+configuration:
+  api_key:
+    name: Trafikverket API key
+    description: Free key from Trafikverket's open API (api.trafikinfo.trafikverket.se).
+  from_station:
+    name: Your station
+    description: Where you get on, as Trafikverket names it, e.g. Storvreta.
+  to_station:
+    name: Morning destination
+    description: e.g. Uppsala C.
+  window_start:
+    name: 'Morning: from'
+    description: Start of the morning time window, e.g. 06:30.
+  window_end:
+    name: 'Morning: to'
+    description: End of the morning time window, e.g. 08:00.
+  usual_departure:
+    name: 'Morning: your usual trains'
+    description: Departure times you usually take, e.g. 06:42,07:12. Used for the main card, notifications and bikes.
+  evening_to_station:
+    name: Evening destination
+    description: e.g. Gävle C.
+  evening_start:
+    name: 'Evening: from'
+    description: Start of the evening time window.
+  evening_end:
+    name: 'Evening: to'
+    description: End of the evening time window.
+  evening_usual_departure:
+    name: 'Evening: your usual trains'
+    description: Departure times you usually take in the evening.
+  dayoff_start:
+    name: 'Weekends and holidays: from'
+    description: Time window on days off (both directions).
+  dayoff_end:
+    name: 'Weekends and holidays: to'
+  delay_threshold_minutes:
+    name: Late from (minutes)
+    description: How many minutes late counts as delayed.
+  delay_growth_per_stop:
+    name: Assumed extra delay per stop (minutes)
+    description: Only used until the app has learned from your trips.
+  history_days:
+    name: Days to learn from at start
+    description: How many past days to fetch from Trafikverket when the app starts (it keeps only about 5).
+  learned_trips_max:
+    name: Learned trips to keep
+    description: Per trip; older ones are dropped.
+  language:
+    name: Language
+    description: en or sv.
+  disruptions:
+    name: Traffic disruptions
+    description: Show Trafikverket's traffic messages for your route.
+  weather:
+    name: Weather and leaf fall
+    description: Use SMHI's forecast to learn and warn about weather delays.
+  trafiklab_key:
+    name: Trafiklab API key (bus times)
+    description: Free key for "Trafiklab Realtime APIs" from trafiklab.se. Turns on buses when a train is cancelled and on the weekend tab. Leave empty for no buses.
+  bus_lines:
+    name: Bus lines
+    description: 'Only these lines, e.g. 110,115. Empty: every bus that goes the right way.'
+  bus_stop:
+    name: Your bus stop
+    description: 'As Trafiklab names it. Empty: the same as your station.'
+  bus_city_stop:
+    name: City bus stop
+    description: 'As Trafiklab names it. Empty: the city''s Centralstation, e.g. Uppsala Centralstation.'
+  bus_window_minutes:
+    name: Buses around a cancelled train (minutes)
+    description: How far before and after the cancelled train to show buses.
+  trafiklab_calls_per_30_days:
+    name: Trafiklab calls per 30 days
+    description: Never more than this. Keep it under your key's limit on trafiklab.se.
+  mqtt:
+    name: MQTT entities
+    description: Create the sensors through MQTT (needs the Mosquitto broker app).
+  mqtt_host:
+    name: MQTT host
+    description: Only if not using the Mosquitto broker app.
+  mqtt_port:
+    name: MQTT port
+  mqtt_username:
+    name: MQTT username
+  mqtt_password:
+    name: MQTT password

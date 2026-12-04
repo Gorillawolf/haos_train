@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1
+- Every setting now has a clear name and description in the Configuration tab, in English and Swedish (follows Home Assistant's language), e.g. *Trafiklab API key (bus times)*.
+- The bus settings (Trafiklab key, bus lines, your bus stop, city bus stop) are always shown in the form instead of being hidden among unused optional options.
+
 ## 1.9.0
 - **Train ahead (knock-on).** The app knows the train that leaves your station before yours (up to an hour earlier, also before your window) and learns from the saved day-by-day history how your train does when that one is late. When it is late now, you get *Likely ~N min late* before your train has started, with *The 06:50 train ahead is +8 min. When it is, this train usually ends up +6 min (late 7 of 9 times)*. Works with history saved before this version. New attribute `train_ahead`, method `knock_on`.
 - **Confidence.** Estimates show their spread and track record: *usually 4–8 min · right 8 times out of 10*, per kind of estimate when there are 5 or more in the last 30 days. Weather and train-ahead warnings now count in the accuracy too. New attributes `prediction_range`, `prediction_confidence`, `prediction_confidence_percent`; the example notification includes it.

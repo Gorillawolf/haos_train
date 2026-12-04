@@ -1,0 +1,87 @@
+configuration:
+  api_key:
+    name: Trafikverkets API-nyckel
+    description: Gratis nyckel från Trafikverkets öppna API (api.trafikinfo.trafikverket.se).
+  from_station:
+    name: Din station
+    description: Där du kliver på, som Trafikverket skriver den, t.ex. Storvreta.
+  to_station:
+    name: 'Morgon: till'
+    description: T.ex. Uppsala C.
+  window_start:
+    name: 'Morgon: från kl'
+    description: Början på morgonens tidsfönster, t.ex. 06:30.
+  window_end:
+    name: 'Morgon: till kl'
+    description: Slutet på morgonens tidsfönster, t.ex. 08:00.
+  usual_departure:
+    name: 'Morgon: dina vanliga tåg'
+    description: Avgångstider du brukar ta, t.ex. 06:42,07:12. Används för huvudkortet, notiser och cyklar.
+  evening_to_station:
+    name: 'Kväll: till'
+    description: T.ex. Gävle C.
+  evening_start:
+    name: 'Kväll: från kl'
+    description: Början på kvällens tidsfönster.
+  evening_end:
+    name: 'Kväll: till kl'
+    description: Slutet på kvällens tidsfönster.
+  evening_usual_departure:
+    name: 'Kväll: dina vanliga tåg'
+    description: Avgångstider du brukar ta på kvällen.
+  dayoff_start:
+    name: 'Helger och röda dagar: från kl'
+    description: Tidsfönster på lediga dagar (båda riktningarna).
+  dayoff_end:
+    name: 'Helger och röda dagar: till kl'
+  delay_threshold_minutes:
+    name: Försenat från (minuter)
+    description: Hur många minuter sent som räknas som försenat.
+  delay_growth_per_stop:
+    name: Antagen extra försening per station (min)
+    description: Används bara tills appen har lärt sig av dina resor.
+  history_days:
+    name: Dagar att lära sig av vid start
+    description: Hur många dagar bakåt som hämtas från Trafikverket när appen startar (de sparar bara cirka 5).
+  learned_trips_max:
+    name: Inlärda resor att spara
+    description: Per resa; äldre tas bort.
+  language:
+    name: Språk
+    description: en eller sv.
+  disruptions:
+    name: Trafikstörningar
+    description: Visa Trafikverkets trafikmeddelanden för din sträcka.
+  weather:
+    name: Väder och lövhalka
+    description: Använd SMHI:s prognos för att lära sig och varna för väderförseningar.
+  trafiklab_key:
+    name: Trafiklab API-nyckel (busstider)
+    description: Gratis nyckel för "Trafiklab Realtime APIs" från trafiklab.se. Slår på bussar när ett tåg är inställt och på helgfliken. Lämna tomt för inga bussar.
+  bus_lines:
+    name: Busslinjer
+    description: 'Bara dessa linjer, t.ex. 110,115. Tomt: alla bussar som går åt rätt håll.'
+  bus_stop:
+    name: Din busshållplats
+    description: 'Som Trafiklab skriver den. Tomt: samma som din station.'
+  bus_city_stop:
+    name: Busshållplats i stan
+    description: 'Som Trafiklab skriver den. Tomt: stadens Centralstation, t.ex. Uppsala Centralstation.'
+  bus_window_minutes:
+    name: Bussar runt ett inställt tåg (minuter)
+    description: Hur långt före och efter det inställda tåget bussar visas.
+  trafiklab_calls_per_30_days:
+    name: Trafiklab-anrop per 30 dagar
+    description: Aldrig fler än så. Håll det under nyckelns gräns på trafiklab.se.
+  mqtt:
+    name: MQTT-entiteter
+    description: Skapa sensorerna via MQTT (kräver appen Mosquitto broker).
+  mqtt_host:
+    name: MQTT-värd
+    description: Bara om du inte använder appen Mosquitto broker.
+  mqtt_port:
+    name: MQTT-port
+  mqtt_username:
+    name: MQTT-användarnamn
+  mqtt_password:
+    name: MQTT-lösenord
