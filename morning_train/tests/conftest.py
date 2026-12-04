@@ -46,6 +46,7 @@ class FakeTrafikverket:
         self.weather = []          # [(datetime, {parameter: value})] served as SMHI's snow1g point forecast
         self.weather_urls = []
         self.weather_fail = False
+        self.tl = FakeTrafiklab()
 
     def hour(self, when, **data):
         """Add one forecast hour, e.g. hour(at(D, "07:00"), air_temperature=-2, symbol_code=26)."""
@@ -138,6 +139,66 @@ class FakeTrafikverket:
         return {"TrainAnnouncement": out}
 
 
+class FakeTrafiklab:
+    """Trafiklab Realtime APIs (stop lookup, departures, trips) for UL buses, from a list of bus trips."""
+    AREAS = {"Storvreta": "740000751", "Uppsala Centralstation": "740000005", "Vattholma": "740000752"}
+
+    def __init__(self):
+        self.trips = []           # {"id", "line", "date", "stops": [(area name, "HH:MM")], "delay", "canceled"}
+        self.urls = []
+        self.fail = None          # HTTP code to answer with, e.g. 401
+
+    def trip(self, ident, line, day, stops, delay=0, canceled=False):
+        self.trips.append({"id": str(ident), "line": str(line), "date": day, "stops": stops, "delay": delay,
+                           "canceled": canceled})
+
+    @staticmethod
+    def _iso(day, hm, add=0):
+        return at(day, hm, add).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def get(self, url):
+        import urllib.error, urllib.parse
+        self.urls.append(url)
+        if self.fail:
+            raise urllib.error.HTTPError(url, self.fail, "Unauthorized", {}, None)
+        path = urllib.parse.unquote(url.split("/v1/", 1)[1].split("?", 1)[0]).strip("/").split("/")
+        if path[0] == "stops":
+            name = path[2]
+            groups = [{"id": a, "name": n, "area_type": "RIKSHALLPLATS", "average_daily_stop_times": 100.0,
+                       "transport_modes": ["BUS", "TRAIN"], "stops": []}
+                      for n, a in self.AREAS.items() if n.lower().startswith(name.lower())]
+            return {"timestamp": "x", "query": {"query": name}, "stop_groups": groups}
+        if path[0] == "departures":
+            area, start = path[1], datetime.fromisoformat(path[2]).replace(tzinfo=TZ)
+            deps = [{"scheduled": self._iso(start.date(), "07:10"), "realtime": self._iso(start.date(), "07:10"),
+                     "delay": 0, "canceled": False, "route": {"designation": "41", "direction": "Uppsala C",
+                                                              "transport_mode": "TRAIN"},
+                     "trip": {"trip_id": "train", "start_date": str(start.date())}, "stop": {"id": "1", "name": "x"}}]
+            for tr in self.trips:
+                for i, (name, hm) in enumerate(tr["stops"][:-1]):
+                    when = at(tr["date"], hm)
+                    if self.AREAS[name] == area and start <= when < start + timedelta(minutes=60):
+                        deps.append({"scheduled": self._iso(tr["date"], hm),
+                                     "realtime": self._iso(tr["date"], hm, tr["delay"]),
+                                     "delay": tr["delay"] * 60, "canceled": tr["canceled"],
+                                     "route": {"designation": tr["line"], "direction": tr["stops"][-1][0],
+                                               "transport_mode": "BUS", "name": "UL"},
+                                     "trip": {"trip_id": tr["id"], "start_date": str(tr["date"])},
+                                     "stop": {"id": "9", "name": name}, "scheduled_platform": {"designation": "B"},
+                                     "realtime_platform": {"designation": "B"}, "is_realtime": True})
+            return {"timestamp": "x", "departures": deps}
+        if path[0] == "trips":
+            tr = next((t for t in self.trips if t["id"] == path[1] and str(t["date"]) == path[2]), None)
+            if not tr:
+                raise urllib.error.HTTPError(url, 404, "Not found", {}, None)
+            return {"route": {"designation": tr["line"]}, "calls": [
+                {"scheduledDeparture": self._iso(tr["date"], hm), "realtimeDeparture": self._iso(tr["date"], hm, tr["delay"]),
+                 "scheduledArrival": self._iso(tr["date"], hm), "realtimeArrival": self._iso(tr["date"], hm, tr["delay"]),
+                 "departureCanceled": tr["canceled"], "arrivalCanceled": tr["canceled"],
+                 "stop": {"id": "9", "area_id": self.AREAS[name], "name": name}} for name, hm in tr["stops"]]}
+        raise AssertionError(url)
+
+
 @pytest.fixture
 def fake():
     return FakeTrafikverket()
@@ -158,7 +219,7 @@ def make_app(tmp_path, monkeypatch, fake):
         sys.modules["train_app"] = mod
         spec.loader.exec_module(mod)
         mod.query = fake.query
-        mod.get_json = fake.smhi
+        mod.get_json = lambda url: fake.tl.get(url) if "trafiklab" in url else fake.smhi(url)
         return mod
 
     return _make

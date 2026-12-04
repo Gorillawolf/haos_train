@@ -68,6 +68,11 @@ summary{cursor:pointer;color:var(--mute);font-size:14px;font-weight:600;padding:
 .acc .bar i{display:block;height:100%;background:var(--ok)}.acc .bar.tv i{background:var(--none)}
 .acc b{font-variant-numeric:tabular-nums}
 .err{color:var(--bad);font-size:14px}
+.busalt{border-left:6px solid var(--ok)}
+.brow .t{width:auto;min-width:48px;white-space:nowrap}.brow .t small{font-weight:500;font-size:12px;margin-left:2px}.brow .d{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ln{min-width:40px;text-align:center;font-weight:700;font-size:13px;border-radius:8px;padding:2px 6px;background:var(--ink);color:var(--card)}
+.ln.cancelled{background:var(--bad);text-decoration:line-through}
+.brow.cx .d,.brow.cx .t{color:var(--bad)}.brow.gone{opacity:.45}
 .wx{margin-top:10px;font-size:14px;color:var(--mute)}
 .wxc{display:inline-block;background:var(--line);color:var(--ink);font-weight:650;font-size:13px;border-radius:99px;padding:2px 10px;margin:0 4px 4px 0}
 .wxe{margin-top:4px;color:var(--ink)}
@@ -102,7 +107,9 @@ const I18N={
   outlook:'Weather warning: in {c} this train usually ends up <b>+{d} min</b> ({n} trips).',wxstation:'Based on {n} trips past {x} in {c}.',
   near:'Traffic info on the line, not affecting your trains right now ({n})',
   report:'Monthly report',ontimep:'on time',rtrips:'{n} trips',ravg:'average +{a} min',rcanc:'{n} cancelled',rcanc1:'1 cancelled',
-  ryours:'Your departures',rall:'All trains'},
+  ryours:'Your departures',rall:'All trains',
+  busalt:'Bus instead, around {t}',busnext:'Buses to {x}',busarr:'arr. {x} {t}',busstop:'stop {p}',
+  buserr:'Bus times unavailable',busnone:'No buses at this time.'},
  sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
   nothing:'Inga avgångar mellan {a} och {b}.',where:'Var är tåget?',mine:'Din station',dest:'Slutstation',
   allday:'avgångar hela dagen',timeline:'Tidslinje {x}',all:'Alla avgångar',next:'Nästa avgångar',nomore:'Inga fler tåg idag.',
@@ -122,7 +129,9 @@ const I18N={
   outlook:'Vädervarning: vid {c} brukar det här tåget bli <b>+{d} min</b> ({n} resor).',wxstation:'Baserat på {n} resor förbi {x} vid {c}.',
   near:'Trafikinfo på linjen som inte påverkar dina tåg just nu ({n})',
   report:'Månadsrapport',ontimep:'i tid',rtrips:'{n} tåg',ravg:'snitt +{a} min',rcanc:'{n} inställda',rcanc1:'1 inställt',
-  ryours:'Dina avgångar',rall:'Alla tåg'}};
+  ryours:'Dina avgångar',rall:'Alla tåg',
+  busalt:'Buss i stället, runt {t}',busnext:'Bussar till {x}',busarr:'framme {x} {t}',busstop:'läge {p}',
+  buserr:'Busstider saknas',busnone:'Inga bussar den här tiden.'}};
 let LANG='en';
 const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]??k).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
 const L=k=>tx(k);
@@ -169,6 +178,21 @@ function nearCard(list){
   if(!list||!list.length)return '';
   return `<div class="card near"><details><summary>ℹ ${tx('near',{n:list.length})}</summary>${list.map(m=>`<p><b>${esc(m.header)}</b>${m.description?`<br>${esc(m.description)}`:''}</p>`).join('')}</details></div>`;
 }
+const shortStop=s=>String(s||'').replace(/ Centralstation$/,' C');
+function busCard(b){
+  if(!b)return '';
+  const alt=b.reason==='cancelled';
+  const title=alt?tx('busalt',{t:esc(b.around)}):tx('busnext',{x:esc(shortStop(b.to))});
+  const sub=alt?`<div class="meta" style="margin:-10px 0 4px">${esc(shortStop(b.from))} → ${esc(shortStop(b.to))}</div>`:'';
+  if(b.error)return `<div class="card${alt?' busalt':''}"><h2>🚌 ${title}</h2><div class="err">${tx('buserr')}: ${esc(b.error)}</div></div>`;
+  const rows=(b.list||[]).map(x=>{
+    const late=!x.cancelled&&x.delay>=1;
+    const time=x.cancelled?`<s>${esc(x.planned)}</s>`:late?`${esc(x.expected)}<small class="lt"> <s>${esc(x.planned)}</s></small>`:esc(x.planned);
+    const what=x.cancelled?tx('cancelled'):x.arrives?tx('busarr',{x:esc(shortStop(b.to)),t:esc(x.arrives)}):esc(x.direction);
+    return `<div class="row brow${x.cancelled?' cx':''}${x.gone?' gone':''}"><span class="t">${time}</span><span class="ln${x.cancelled?' cancelled':''}">${esc(x.line)}</span><span class="d">${what}${x.platform&&!x.cancelled?` · ${tx('busstop',{p:esc(x.platform)})}`:''}</span>${late?`<span class="pill delayed">+${x.delay}</span>`:''}</div>`;
+  }).join('');
+  return `<div class="card${alt?' busalt':''}"><h2>🚌 ${title}</h2>${sub}${rows||`<div class="meta">${tx('busnone')}</div>`}</div>`;
+}
 let MSEL=0;
 function pickM(i){MSEL=i;render(LAST)}
 function reportCard(rep){
@@ -190,7 +214,7 @@ function render(d){
   let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · ${tx('allday')}</div>`:'';
   h+=`<div class="tabs">${keys.map(k=>{const t=d.trips[k];return `<button class="${k===key?'on':''}" onclick="pick('${k}')">${esc(t.label)}<small>${esc(t.sub)}</small></button>`}).join('')}</div>`;
   const route=`<div class="route">${esc(T.from)} – ${esc(T.to)}</div>`;
-  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?tx('cant'):tx('none')}</div><div class="meta">${T.error?esc(T.error):tx('nothing',{a:T.window[0],b:T.window[1]})}</div></div>`+alertCard(T.disruptions)+nearCard(T.nearby)}
+  if(!f){h+=`<div class="card hero" style="--tint:var(--none)">${route}<div class="status" style="margin-top:14px;color:var(--ink)">${T.error?tx('cant'):tx('none')}</div><div class="meta">${T.error?esc(T.error):tx('nothing',{a:T.window[0],b:T.window[1]})}</div></div>`+busCard(T.bus)+alertCard(T.disruptions)+nearCard(T.nearby)}
   else{
     const p=f.prediction,likely=f.likely_late&&p;
     const tint=likely?'--late':{on_time:'--ok',delayed:'--late',cancelled:'--bad'}[f.status];
@@ -216,7 +240,7 @@ function render(d){
     <div class="status">${txt}</div>
     <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}</div>
     ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${wxLine(T.weather)}${basis}</div>`;
-    h+=alertCard(T.disruptions)+nearCard(T.nearby);
+    h+=busCard(T.bus)+alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;

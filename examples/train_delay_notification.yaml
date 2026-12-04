@@ -25,7 +25,9 @@ variables:
     {% set lik, glik = na.get('likely_late', false), ga.get('likely_late', false) %}
     {% if ny == 'cancelled' and gammal != 'cancelled' %}
       {% set ns.m = ns.m + [{'id': 'tid', 'title': '❌ ' ~ ny_planned ~ ' är inställt',
-        'message': 'Tåget från Storvreta mot Uppsala är inställt. Kolla nästa avgång i appen.'}] %}
+        'message': 'Tåget från Storvreta mot Uppsala är inställt. ' ~ (('Buss ' ~ na.get('next_bus')
+          ~ (', framme ' ~ na.get('next_bus_arrives') if na.get('next_bus_arrives') else '') ~ '.')
+          if na.get('next_bus') else 'Kolla nästa avgång i appen.')}] %}
     {% elif ny == 'delayed' and (gammal != 'delayed' or (d - gd) | abs >= 2) %}
       {% set ns.m = ns.m + [{'id': 'tid', 'title': '⚠️ ' ~ ny_planned ~ ' försenat ' ~ d ~ ' min',
         'message': 'Beräknad avgång från Storvreta ' ~ na.get('expected') ~ '.'}] %}

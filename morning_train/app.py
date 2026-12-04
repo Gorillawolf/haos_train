@@ -2,6 +2,7 @@ import json, os, re, socket, ssl, struct, threading, time, urllib.error, urllib.
 from datetime import date, datetime, timedelta, time as dtime
 from zoneinfo import ZoneInfo
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import urllib.parse
 from xml.sax.saxutils import escape
 
 TZ = ZoneInfo("Europe/Stockholm")
@@ -93,7 +94,8 @@ OFF_TRIPS = [
 TRIPS = WORK_TRIPS + OFF_TRIPS
 sigs, lock = {}, threading.Lock()
 state = {"trips": {t["key"]: {"trains": [], "route": None, "error": None, "disruptions": [], "nearby": [],
-                              "weather": None, "report": [], "accuracy": {"trips": 0}}
+                              "weather": None, "report": [], "bus": None,
+                              "accuracy": {"trips": 0}}
                    for t in TRIPS}, "updated": None}
 SHOW_DISRUPTIONS = O.get("disruptions", True) is not False
 MQTT_ON = O.get("mqtt", False) is True
@@ -773,6 +775,243 @@ def monthly_report(key, usual, today, months=6):
     return out
 
 
+# ---------------------------------------------------------------- buses (UL via Trafiklab Realtime APIs)
+
+TL = "https://realtime-api.trafiklab.se/v1"
+TL_KEY = opt("trafiklab_key")
+BUS_ON = bool(TL_KEY)
+BUS_LINES = [x.strip() for x in opt("bus_lines").replace(";", ",").split(",") if x.strip()]   # empty: every line
+BUS_STOP = opt("bus_stop", FROM)
+BUS_CITY = opt("bus_city_stop", UP[:-2] + " Centralstation" if UP.endswith(" C") else UP)
+BUS_WINDOW = max(5, min(90, int(O.get("bus_window_minutes") or 30)))
+TL_MONTHLY = 9000            # Trafiklab's free (bronze) key allows 10 000 calls a month; stop well before that
+BUS_FILE = os.path.join(DATA, "trafiklab.json")
+_bus = {"dep": {}, "trips": {}, "error": None, "limit_noted": None, "lock": threading.Lock()}
+
+
+def _bus_store():
+    try:
+        with open(BUS_FILE) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _bus_save(d):
+    tmp = BUS_FILE + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(d, fh)
+    os.replace(tmp, BUS_FILE)
+
+
+def tl_get(path):
+    """One Trafiklab call, counted against the monthly budget. The key goes only into this request, never the log."""
+    month = datetime.now(TZ).strftime("%Y-%m")
+    with _bus["lock"]:
+        d = _bus_store()
+        calls = d.get("calls") if isinstance(d.get("calls"), dict) else {}
+        if calls.get(month, 0) >= TL_MONTHLY:
+            if _bus["limit_noted"] != month:
+                print(f"Trafiklab: {TL_MONTHLY} calls used this month, bus times paused until next month")
+                _bus["limit_noted"] = month
+            raise TrafikverketError("monthly Trafiklab call budget used up")
+        d["calls"] = {month: calls.get(month, 0) + 1}
+        _bus_save(d)
+    sep = "&" if "?" in path else "?"
+    return get_json(f"{TL}/{path}{sep}key={urllib.parse.quote(TL_KEY)}")
+
+
+def tl_time(v):
+    """Trafiklab times are Swedish local time without a zone."""
+    if not isinstance(v, str) or not v:
+        return None
+    d = datetime.fromisoformat(v)
+    return d.replace(tzinfo=TZ) if d.tzinfo is None else d.astimezone(TZ)
+
+
+def bus_area(name):
+    """Trafiklab area (rikshållplats) for a stop name, looked up once and remembered."""
+    d = _bus_store()
+    areas = d.get("areas") if isinstance(d.get("areas"), dict) else {}
+    if name in areas:
+        return areas[name]
+    res = tl_get(f"stops/name/{urllib.parse.quote(name)}")
+    groups = [g for g in res.get("stop_groups") or [] if isinstance(g, dict) and g.get("id")]
+    if not groups:
+        raise TrafikverketError(f"no bus stop called '{name}' at Trafiklab, check bus_stop / bus_city_stop")
+    exact = [g for g in groups if str(g.get("name", "")).lower() == name.lower()]
+    buses = [g for g in groups if "BUS" in [str(m).upper() for m in g.get("transport_modes") or []]]
+    g = (exact or buses or groups)[0]
+    area = {"id": str(g["id"]), "name": str(g.get("name") or name)}
+    print(f"Trafiklab: bus stop '{name}' is {area['name']} ({area['id']})")
+    with _bus["lock"]:
+        d = _bus_store()
+        d.setdefault("areas", {})[name] = area
+        _bus_save(d)
+    return area
+
+
+def bus_departures(area_id, start, ttl):
+    """Trafiklab's departures for one hour from `start`, cached for `ttl` seconds."""
+    key = (area_id, start.strftime("%Y-%m-%dT%H:%M"))
+    hit = _bus["dep"].get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    res = tl_get(f"departures/{urllib.parse.quote(area_id)}/{key[1]}")
+    deps = [d for d in res.get("departures") or [] if isinstance(d, dict)]
+    _bus["dep"] = {k: v for k, v in _bus["dep"].items() if time.time() - v[0] < 3600}
+    _bus["dep"][key] = (time.time(), deps)
+    return deps
+
+
+def bus_trip(trip_id, start_date):
+    """All stops of one bus trip (cached 30 minutes): this is what tells whether it really goes to the city or away
+    from it, whatever number it shows (110 from Uppsala turns around in Storvreta as a 115 back, and the other way)."""
+    key = (str(trip_id), str(start_date))
+    hit = _bus["trips"].get(key)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    res = tl_get(f"trips/{urllib.parse.quote(key[0])}/{urllib.parse.quote(key[1])}")
+    calls = [c for c in res.get("calls") or [] if isinstance(c, dict)]
+    _bus["trips"] = {k: v for k, v in _bus["trips"].items() if time.time() - v[0] < 7200}
+    _bus["trips"][key] = (time.time(), calls)
+    return calls
+
+
+def _call_area(c):
+    st = c.get("stop") if isinstance(c.get("stop"), dict) else {}
+    return str(st.get("area_id") or ""), str(st.get("name") or "")
+
+
+def _reaches(calls, origin, dest, sched):
+    """Arrival (planned, expected, cancelled) at `dest` after this bus leaves `origin`, or None if it never gets there."""
+    start = None
+    for i, c in enumerate(calls):
+        area, _ = _call_area(c)
+        if area == origin["id"] or tl_time(c.get("scheduledDeparture")) == sched:
+            start = i
+            break
+    if start is None:
+        return None
+    for c in calls[start + 1:]:
+        area, name = _call_area(c)
+        if area == dest["id"] or name.lower().startswith(dest["name"].lower()):
+            a, r = tl_time(c.get("scheduledArrival") or c.get("scheduledDeparture")), \
+                tl_time(c.get("realtimeArrival") or c.get("realtimeDeparture"))
+            return a, r or a, c.get("arrivalCanceled") is True
+    return None
+
+
+def buses(to_city, around, before, after, limit=4, ttl=300):
+    """Buses between my stop and the city, leaving from `before` minutes before `around` to `after` minutes after.
+    to_city=True: from my stop to the city (morning); False: from the city to my stop (evening)."""
+    a, b = bus_area(BUS_STOP), bus_area(BUS_CITY)
+    origin, dest = (a, b) if to_city else (b, a)
+    lo, hi = around - timedelta(minutes=before), around + timedelta(minutes=after)
+    found, seen = [], set()
+    start = lo
+    while start <= hi and len(found) < limit:                # Trafiklab answers one hour at a time
+        for d in bus_departures(origin["id"], start, ttl):
+            try:
+                route = d.get("route") or {}
+                if str(route.get("transport_mode") or "").upper() != "BUS":
+                    continue
+                line = str(route.get("designation") or "")
+                if BUS_LINES and line not in BUS_LINES:
+                    continue
+                sched = tl_time(d.get("scheduled"))
+                if not sched or not (lo <= sched <= hi):
+                    continue
+                trip = d.get("trip") or {}
+                tid = (str(trip.get("trip_id")), str(trip.get("start_date")))
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                real = tl_time(d.get("realtime")) or sched
+                arr = None
+                try:
+                    arr = _reaches(bus_trip(*tid), origin, dest, sched)
+                    if arr is None:
+                        continue                              # this bus goes the other way
+                except TrafikverketError:
+                    raise
+                except Exception:
+                    # trip details unavailable: fall back to the sign on the bus
+                    if dest["name"].split()[0].lower() not in str(route.get("direction") or "").lower():
+                        continue
+                plat = d.get("realtime_platform") or d.get("scheduled_platform") or {}
+                found.append({
+                    "line": line, "planned": sched.strftime("%H:%M"), "expected": real.strftime("%H:%M"),
+                    "delay": max(0, round((real - sched).total_seconds() / 60)),
+                    "cancelled": d.get("canceled") is True,
+                    "arrives": arr and arr[1].strftime("%H:%M"), "arrival_cancelled": bool(arr and arr[2]),
+                    "stop": str((d.get("stop") or {}).get("name") or origin["name"]),
+                    "platform": str(plat.get("designation")) if plat.get("designation") else None,
+                    "direction": str(route.get("direction") or ""), "_t": sched.isoformat()})
+            except (TypeError, ValueError, AttributeError):
+                continue
+        start += timedelta(minutes=60)
+    found.sort(key=lambda x: x["_t"])
+    for x in found:
+        x.pop("_t")
+    return found[:limit]
+
+
+def cancelled_train(tr, f, trains, now):
+    """The cancelled train to show buses for: the shown train if it is cancelled, otherwise one of your usual trains
+    that was cancelled a little while ago (the card has moved on to the next train, but you still need a bus)."""
+    if f and f["status"] == "cancelled":
+        return f
+    picks = usual_list(tr["usual"])
+    for x in sorted(trains or [], key=lambda x: x["minutes"], reverse=True):
+        planned = datetime.combine(now.date(), hm(x["planned"]), TZ)
+        if x["status"] == "cancelled" and x["planned"] in picks and planned <= now <= planned + timedelta(minutes=BUS_WINDOW):
+            return x
+    return None
+
+
+def bus_card(tr, f, now, trains=None):
+    """What the trip shows about buses: around a cancelled train (both before and after it), and on the weekend tab
+    to the city the next buses. None when buses aren't relevant (or no Trafiklab key)."""
+    if not BUS_ON:
+        return None
+    to_city = tr["to"] == UP
+    gone = tr in WORK_TRIPS and cancelled_train(tr, f, trains, now)
+    if tr["key"] == "to_uppsala":
+        reason, around, before, after, ttl = "next", now, 0, 60, 600
+    elif gone:
+        around = datetime.combine(now.date(), hm(gone["planned"]), TZ)
+        if now > around + timedelta(minutes=BUS_WINDOW):
+            return None
+        reason, before, after, ttl = "cancelled", BUS_WINDOW, BUS_WINDOW, 300
+        if tr["key"] == "evening":
+            to_city = False                                    # evening: the bus home from the city
+    else:
+        return None
+    card = {"reason": reason, "around": around.strftime("%H:%M"), "to_city": to_city,
+            "from": BUS_STOP if to_city else BUS_CITY, "to": BUS_CITY if to_city else BUS_STOP,
+            "lines": BUS_LINES, "list": [], "error": None}
+    try:
+        card["list"] = buses(to_city, around, before, after, ttl=ttl)
+        for x in card["list"]:      # already left (also the ones before the cancelled train, once the time has come)
+            x["gone"] = datetime.combine(now.date(), hm(x["expected"]), TZ) < now - timedelta(minutes=1)
+        if _bus["error"]:
+            print("Trafiklab working again")
+        _bus["error"] = None
+    except Exception as e:
+        msg = str(e) if isinstance(e, TrafikverketError) else type(e).__name__ + ": " + str(e)
+        if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+            msg = "Trafiklab didn't accept the key, check trafiklab_key"
+        elif isinstance(e, urllib.error.HTTPError) and e.code == 429:
+            msg = "Trafiklab's call limit for the key is reached"
+        if msg != _bus["error"]:
+            print(tr["key"], "bus times failed:", msg)
+        _bus["error"] = msg
+        card["error"] = msg
+    return card
+
+
 # ---------------------------------------------------------------- traffic messages (disruptions)
 
 _msg_cache = {"key": None, "at": 0.0, "rows": []}
@@ -1229,6 +1468,8 @@ def sensor_attributes(tr, f):
     acc = st.get("accuracy") or {}
     wx = f and st.get("weather")
     mon = (st.get("report") or [None])[0]
+    bl = ((st.get("bus") or {}).get("list") or []) if f else []
+    nb = next((b for b in bl if not b["cancelled"] and not b.get("gone")), None)
     return {
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
         "planned": f and f["planned"], "expected": f and f["expected"],
@@ -1248,6 +1489,9 @@ def sensor_attributes(tr, f):
         "weather": wx and {k: wx.get(k) for k in ("time", "temp", "wind", "gust", "precip")},
         "weather_conditions": (wx or {}).get("flags") or [],
         "weather_extra_minutes": ((wx or {}).get("effect") or {}).get("extra"),
+        "buses": [{k: b[k] for k in ("line", "planned", "expected", "arrives", "cancelled")} for b in bl],
+        "next_bus": nb and f'{nb["expected"]} ({nb["line"]})',
+        "next_bus_arrives": nb and nb["arrives"],
         "punctuality_month": mon and mon["label"],
         "punctuality_percent": mon and mon["all"]["on_time_pct"],
         "punctuality_avg_delay": mon and mon["all"]["avg_delay"],
@@ -1338,10 +1582,15 @@ def refresh(now):
             except Exception as e:
                 print(tr["key"], "traffic messages failed:", e)
                 dis, near = s.get("disruptions") or [], s.get("nearby") or []
+            try:
+                bc = bus_card(tr, f, now, trains)
+            except Exception as e:
+                print(tr["key"], "bus times failed:", e)
+                bc = None
             if trains:
                 record(now.date(), tr["key"], trains)
             with lock:
-                s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx,
+                s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx, bus=bc,
                          accuracy=accuracy(tr["key"], now.date()),
                          report=monthly_report(tr["key"], tr["usual"], now.date()))
             publish(tr, f)

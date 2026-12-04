@@ -1,5 +1,5 @@
 name: "Morning Train"
-version: "1.7.1"
+version: "1.8.0"
 slug: morning_train
 description: "Is my Storvreta → Uppsala train on time? Live from Trafikverket."
 url: "https://github.com/Gorillawolf/haos_train"
@@ -32,6 +32,9 @@ options:
   language: en
   disruptions: true
   weather: true
+  trafiklab_key: ""
+  bus_lines: ""
+  bus_window_minutes: 30
   mqtt: false
 schema:
   api_key: password
@@ -53,6 +56,11 @@ schema:
   language: list(en|sv)
   disruptions: bool
   weather: bool
+  trafiklab_key: password?
+  bus_lines: "match(^[0-9A-Za-z ,;]*$)?"
+  bus_stop: str?
+  bus_city_stop: str?
+  bus_window_minutes: int(5,90)
   mqtt: bool
   mqtt_host: str?
   mqtt_port: port?

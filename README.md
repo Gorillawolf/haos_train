@@ -35,6 +35,7 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Early delay prediction](#early-delay-prediction)
+- [Buses when a train is cancelled](#buses-when-a-train-is-cancelled)
 - [Weather and leaf fall](#weather-and-leaf-fall)
 - [Monthly report](#monthly-report)
 - [Disruptions, track changes and Swedish](#disruptions-track-changes-and-swedish)
@@ -61,6 +62,7 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 | **Two commutes** | Morning toward Uppsala C and evening toward Gävle C, each with its own sensor, timeline and history. |
 | **Weekends and holidays** | On Saturdays, Sundays and Swedish public holidays it shows all-day departures in both directions instead. |
 | **Early warning** | When the train is late at the stations before yours but Trafikverket still says on time, the app shows *Likely ~5 min late*. It learns from 30 days of history how each train usually develops. |
+| **Bus instead** | When your train is cancelled, the buses to the city around that time (before and after), with arrival time, delays and cancellations, from Trafiklab's real-time data. On the weekend tab to the city, the next buses too. |
 | **Weather and leaf fall** | SMHI's forecast for your station. The app learns how much snow, leaves on the line, hard frost, strong wind and heavy rain delay your trains, and warns you before the train has even left. |
 | **Traffic disruptions** | Trafikverket's traffic messages for your route, such as *Signalfel mellan Hässleholm och Höör*, when they are actually hitting your trains. Other messages on the line are folded away as background info. |
 | **Monthly report** | How often each of your usual trains was on time, the average delay and cancellations, month by month. |
@@ -70,7 +72,7 @@ It can also warn you **before Trafikverket does**. See [Early delay prediction](
 | **14-day history** | One coloured square per day: green on time, amber late, red cancelled. |
 | **Sensors for automations** | `on_time`, `delayed`, `cancelled` or `no_service`, with planned and expected time, delay, track, disruptions, weather, this month's punctuality and the app's estimate. Optionally as real MQTT entities with a device page. |
 | **Light and dark mode** | Follows your device's light or dark setting and works on a phone. |
-| **No extra accounts** | Only needs a free Trafikverket API key. The app only talks to Trafikverket, SMHI (for the weather at your station, no key needed) and your own Home Assistant. |
+| **No extra accounts** | Only needs a free Trafikverket API key (bus times need a free Trafiklab key too). The app only talks to Trafikverket, SMHI (for the weather at your station, no key needed), Trafiklab (if you add a key) and your own Home Assistant. |
 
 ---
 
@@ -143,6 +145,33 @@ A train that is on time upstream is compared with what on-time trains usually en
 <img src="docs/images/accuracy.png" width="300" alt="Prediction accuracy card: this app 83%, Trafikverket at the same time 52%, over 23 trips">
 
 **Good to know.** Trafikverket only seems to keep about 5 days of history. The app's log shows a line like `backfill: {'days': 10, 'empty': 50, 'trips': 110, 'errors': 0}` with what it found. Everything the app learns is kept in its own storage, up to `learned_trips_max` trips per trip type (1000 by default, several months of mornings), so the history grows beyond what Trafikverket keeps. Set `history_days` to `0` to turn the backfill off. Learned trips stay in the app's private storage in Home Assistant and are never sent anywhere.
+
+<br clear="right"/>
+
+---
+
+## Buses when a train is cancelled
+
+<img src="docs/images/bus-instead.png" width="300" align="right" alt="Cancelled 07:12 train with a green Bus instead card: four buses to Malmö C with arrival times, one late and one cancelled">
+
+When your train is cancelled, a green *Bus instead* card appears under it with the buses around that time, both before and after (`bus_window_minutes`, 30 by default):
+
+- **Morning:** buses from your station to the city.
+- **Evening:** buses from the city home to your station.
+- **Weekend tab to the city:** the next buses for the coming hour, next to the trains.
+
+Each row shows the departure (with Trafiklab's real-time delay), the line, when it arrives and which stop letter it leaves from. Cancelled buses are struck through and buses that have already left are dimmed. If you have usual departures, the card stays up for 30 minutes after a cancelled usual train even when the main card has moved on to the next train. Cancelled trains you don't usually take don't show buses.
+
+**Which buses?** Bus numbers can't be trusted for the direction: a bus that arrives from the city as one line often turns around and goes back as another. So the app doesn't go by the number or the sign. For every bus it reads the trip's actual list of stops and keeps only the ones that reach the city (or your stop, in the evening) after leaving. That list also gives the arrival time. Use `bus_lines` (for example `110,115`) to show only certain lines.
+
+**Setting it up:**
+
+1. Create a free account at [trafiklab.se](https://www.trafiklab.se/), make a project and add a key for **Trafiklab Realtime APIs**.
+2. Put it in `trafiklab_key`. Bus stops are looked up by name: `bus_stop` defaults to your station and `bus_city_stop` to the city's *Centralstation*. The log shows which stop was found, e.g. `Trafiklab: bus stop 'Storvreta' is Storvreta (740…)`.
+
+**Calls.** The free key allows 10,000 calls a month. The app only asks Trafiklab when a train is cancelled or the weekend tab to the city is active, caches everything (departures 5–10 minutes, each bus's stops 30 minutes, stop names forever), and stops at 9,000 calls a month. A cancelled morning typically costs a handful of calls, and a weekend day a couple of hundred.
+
+The sensor gets the buses as `buses`, and the first one that hasn't left as `next_bus` (`07:00 (115)`) and `next_bus_arrives`. The example notification adds it to the *cancelled* message: *Buss 07:00 (115), framme 07:25.*
 
 <br clear="right"/>
 
@@ -248,6 +277,11 @@ Register for free at **[data.trafikverket.se](https://data.trafikverket.se)** an
 | `language` | `en` | `en` or `sv`. |
 | `disruptions` | `true` | Show Trafikverket's traffic messages for your route. |
 | `weather` | `true` | Use SMHI's forecast for your station to learn and warn about weather delays. |
+| `trafiklab_key` | | Free key for Trafiklab Realtime APIs. Turns on bus times. |
+| `bus_lines` | *(all)* | Only these bus lines, e.g. `110,115`. |
+| `bus_stop` | *(your station)* | Your bus stop's name as Trafiklab knows it. |
+| `bus_city_stop` | *(city Centralstation)* | The city stop, e.g. `Uppsala Centralstation`. |
+| `bus_window_minutes` | `30` | How far before and after a cancelled train to look for buses (5–90). |
 | `mqtt` | `false` | Publish the sensors as MQTT entities. See [MQTT entities](#mqtt-entities). |
 | `mqtt_host`, `mqtt_port`, `mqtt_username`, `mqtt_password` | | Only for a broker that isn't Home Assistant's own Mosquitto app. Leave empty otherwise. |
 
@@ -300,6 +334,8 @@ The app creates four sensors. Only the two that match the kind of day are active
 | `punctuality_avg_delay` | `0.9` | Average delay this month, minutes |
 | `punctuality_cancelled`, `punctuality_trips` | `1`, `40` | Cancellations and trips this month |
 | `punctuality_month` | `November 2026` | The month the numbers are for |
+| `buses` | `[{line, planned, expected, arrives, cancelled}]` | Buses around a cancelled train, or the next buses on the weekend tab to the city |
+| `next_bus`, `next_bus_arrives` | `07:00 (115)`, `07:25` | The first of them that hasn't left |
 
 The prediction attributes are empty once the train has left your station, or before it has reported anywhere.
 
@@ -407,6 +443,9 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 | *Likely ~N min late* but no delay later | The estimate is learned from history. It gets better as more days are learned; the method shown under the card tells you how much it knows. |
 | `sensor.morning_train_2` after turning on MQTT | The old sensor still held the ID. Delete it under *Settings → Entities* and rename the new one. |
 | Log says `MQTT publish failed` | The broker isn't reachable or refused the login. Check that the Mosquitto app runs, or the `mqtt_` options. The sensors keep working the old way meanwhile. |
+| Bus card says *Trafiklab didn't accept the key* | Check `trafiklab_key`. It must be a key for **Trafiklab Realtime APIs**, and a new key can take a few minutes to start working. |
+| Bus card says *no bus stop called …* | Set `bus_stop` / `bus_city_stop` to the name Trafiklab uses, as on UL's site or in the UL app. |
+| No buses although the train is cancelled | Buses only show for your usual departures (when you have set them) and within `bus_window_minutes`. Check `bus_lines`. |
 | Log says `SMHI weather failed` | SMHI couldn't be reached. The app retries every 5 minutes and works without weather meanwhile. `SMHI weather: N forecast hours for …` means it works. |
 | A traffic message is in the grey row, not the red card | Your trains aren't late or cancelled right now, so it isn't hitting you. It moves to the red card if they are. |
 | Log says `history: … was damaged and is kept as …` | The history file couldn't be read (for example after a crash). The app keeps the old file and starts a new history. |
@@ -418,12 +457,12 @@ Start with the app's **Log** tab. Trafikverket's error messages are printed ther
 ## Security and privacy
 
 - **Only Home Assistant can open the page.** The app's web server answers only Home Assistant's ingress proxy, which checks your login first. Other apps on the same internal network get *403 Forbidden*. The page sends strict security headers (a Content Security Policy that blocks loading or sending anything to other sites, `nosniff`, no referrer).
-- **Secrets stay put.** The API key and MQTT password are password fields in the configuration, are only sent to Trafikverket and your broker, never appear in the log, the page or the sensors.
+- **Secrets stay put.** The API keys and MQTT password are password fields in the configuration, are only sent to Trafikverket and your broker, never appear in the log, the page or the sensors.
 - **External text is handled as text.** Station names, train data and traffic messages from Trafikverket are escaped on the page and in the queries sent to Trafikverket, so odd characters can't change either.
 - **Damaged data can't take the page down.** Unexpected data from Trafikverket or SMHI is skipped train by train, the history file is written safely (a power cut can't leave it half-written) and checked when it's read. If it's ever damaged it is kept aside as `history.json.broken-…` and a new one is started.
 - **Options are checked.** Times must look like `06:30`, usual departures like `06:42,07:12`, and numbers are limited to sensible ranges, so a typo is caught when you save instead of when the app runs.
 - **Nothing to install.** The app uses only Python's standard library, so there are no third-party packages to trust or update.
-- **Your data stays at home.** Learned trips and history are kept in the app's own storage in Home Assistant. The app only talks to Trafikverket, SMHI and your own Home Assistant.
+- **Your data stays at home.** Learned trips and history are kept in the app's own storage in Home Assistant. The app only talks to Trafikverket, SMHI, Trafiklab (only with a key) and your own Home Assistant.
 
 ---
 
