@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.2
+- Once your usual departure has left, the page and sensor move on to the next train in the window (e.g. the 07:38 after your 07:09) instead of staying on the train that already left. When the last train of the window has left, that one stays shown.
+
 ## 1.9.1
 - Every setting now has a clear name and description in the Configuration tab, in English and Swedish (follows Home Assistant's language), e.g. *Trafiklab API key (bus times)*.
 - The bus settings (Trafiklab key, bus lines, your bus stop, city bus stop) are always shown in the form instead of being hidden among unused optional options.

@@ -1582,17 +1582,17 @@ def usual_list(usual):
 
 
 def focus(trains, now, usual=""):
-    """The train to show. With several usual departures (e.g. "06:42,07:12"),
-    follow the first of them that hasn't left yet; after the last has left, keep showing it."""
+    """The train to show. With usual departures (e.g. "06:42,07:12"), follow the first of them that hasn't left yet;
+    once they have all left, move on to the next train in the window that hasn't left (missed yours, or going later).
+    After the last train of the window has left, keep showing it."""
     if not trains:
         return None
     cur = now.hour * 60 + now.minute
+
+    def upcoming(pool):
+        return next((x for x in pool if not x["departed"] and x["minutes"] + x["delay"] >= cur - 1), None)
     mine = [x for x in trains if x["planned"] in usual_list(usual)]
-    pool = mine or trains
-    for x in pool:
-        if not x["departed"] and x["minutes"] + x["delay"] >= cur - 1:
-            return x
-    return pool[-1]
+    return upcoming(mine) or upcoming(trains) or trains[-1]
 
 
 def history_view(key, usual=""):

@@ -90,7 +90,13 @@ def test_focus_follows_usual_departures(make_app):
     trains[0]["departed"] = True
     assert app.focus(trains, at(D, "06:45"), "06:42;07:12")["id"] == "c"
     trains[2]["departed"] = True
-    assert app.focus(trains, at(D, "08:00"), "06:42,07:12")["id"] == "c"   # keeps showing the last one
+    assert app.focus(trains, at(D, "08:00"), "06:42,07:12")["id"] == "c"   # all gone: keeps showing the last one
+    # Your usual 07:09 has left (and arrived) at 07:30: show the 07:38, not the 07:09
+    trains = [mk("a", "06:39", True), mk("b", "07:09", True), mk("c", "07:38")]
+    assert app.focus(trains, at(D, "07:30"), "07:09")["id"] == "c"
+    assert app.focus(trains, at(D, "07:05"), "07:09")["id"] == "c"          # usual already gone: next one
+    trains[1]["departed"] = False
+    assert app.focus(trains, at(D, "07:05"), "07:09")["id"] == "b"          # usual still to come: that one
     assert app.focus([], NOW) is None
     assert app.usual_list(" 06:42 ,, 07:12;") == ["06:42", "07:12"]
 
