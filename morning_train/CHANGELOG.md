@@ -2,6 +2,7 @@
 
 ## 1.9.2
 - Once your usual departure has left, the page and sensor move on to the next train in the window (e.g. the 07:38 after your 07:09) instead of staying on the train that already left. When the last train of the window has left, that one stays shown.
+- **Tap any train** in *All departures* (or a dot on the timeline) to see it at the top with its stops and arrival times on *Where is the train?*, e.g. an earlier train you took. *Back to the next train* returns. Works with the keyboard too. The route is fetched only for trains the page lists, and cached for a minute (ten once the train has arrived).
 
 ## 1.9.1
 - Every setting now has a clear name and description in the Configuration tab, in English and Swedish (follows Home Assistant's language), e.g. *Trafiklab API key (bus times)*.
