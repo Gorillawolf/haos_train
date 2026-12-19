@@ -46,6 +46,7 @@ STR = {
            "a_ok": "✅ {t} on time again", "a_ok_m": "Departs {f} at {e}.", "a_track": "🔀 {t} leaves from track {x}",
            "a_track_m": "Track changed{w}.", "a_was": ", was track {x}", "a_dis": "🚧 Disruption: {x}",
            "a_dis_m": "May affect your {t}.",
+           "o_best": "Fastest: {w} {d}, arrives {a}.", "o_bus": "bus {x}", "o_train": "train {x}",
            "months": "January February March April May June July August September October November December"},
     "sv": {"morning": "Morgon", "evening": "Kväll", "to": "mot {x}", "to_tab": "Mot {x}", "all_day": "hela dagen",
            "not_started": "Har inte avgått än", "before": "Längre upp längs linjen, nära {x}",
@@ -64,6 +65,7 @@ STR = {
            "a_ok": "✅ {t} går i tid igen", "a_ok_m": "Avgång från {f} {e}.", "a_track": "🔀 {t} går från spår {x}",
            "a_track_m": "Spårändrat{w}.", "a_was": ", var spår {x}", "a_dis": "🚧 Trafikstörning: {x}",
            "a_dis_m": "Kan påverka ditt tåg {t}.",
+           "o_best": "Snabbast: {w} {d}, framme {a}.", "o_bus": "buss {x}", "o_train": "tåg {x}",
            "months": "januari februari mars april maj juni juli augusti september oktober november december"},
 }
 DAY_SV = {"New Year’s Day": "Nyårsdagen", "Epiphany": "Trettondedag jul", "Good Friday": "Långfredagen",
@@ -1109,7 +1111,7 @@ def buses(to_city, around, before, after, limit=4, ttl=60, trip_ttl=180):
                     "arrives": arr and arr[1].strftime("%H:%M"), "arrival_cancelled": bool(arr and arr[2]),
                     "stop": str((d.get("stop") or {}).get("name") or origin["name"]),
                     "platform": str(plat.get("designation")) if plat.get("designation") else None,
-                    "direction": str(route.get("direction") or ""), "_t": sched.isoformat()})
+                    "direction": str(route.get("direction") or ""), "trip": list(tid), "_t": sched.isoformat()})
             except (TypeError, ValueError, AttributeError):
                 continue
         start += timedelta(minutes=60)
@@ -1174,6 +1176,168 @@ def bus_card(tr, f, now, trains=None):
         _bus["error"] = msg
         card["error"] = msg
     return card
+
+
+# ---------------------------------------------------------------- other ways to get there (trains and buses)
+
+WALK_STATION = max(0, min(60, int(O.get("walk_to_station_minutes") or 0)))
+WALK_BUS = max(0, min(60, int(O.get("walk_to_bus_minutes") or 0)))
+_arr_cache = {}          # (trip key, day) -> (at, {ident: (planned, expected, cancelled)})
+_opt_cache = {}          # (trip key, day) -> (at, card): what the page asked for on a normal day
+
+
+def train_arrivals(tr, day, a, b):
+    """When trains leaving my station between a and b arrive at the destination: {ident: (planned, expected,
+    cancelled)} as "HH:MM". One query per trip, cached a minute."""
+    k = (tr["key"], day.isoformat())
+    hit = _arr_cache.get(k)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    lo, hi = a.isoformat(), (b + timedelta(hours=3)).isoformat()
+    fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in
+                     "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled".split())
+    res = query(
+        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
+        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="ActivityType" value="Ankomst"/>'
+        f'<EQ name="LocationSignature" value="{xa(sig(tr["to"]))}"/><EQ name="Advertised" value="true"/>'
+        f'<GTE name="AdvertisedTimeAtLocation" value="{lo}"/><LTE name="AdvertisedTimeAtLocation" value="{hi}"/>'
+        f'</AND></FILTER>{fields}</QUERY></REQUEST>')
+    out = {}
+    for x in res.get("TrainAnnouncement") or []:
+        try:
+            adv = t(x["AdvertisedTimeAtLocation"])
+            real = t(x.get("TimeAtLocation")) or t(x.get("EstimatedTimeAtLocation")) or adv
+            out.setdefault(str(x["AdvertisedTrainIdent"]),
+                           (adv.strftime("%H:%M"), real.strftime("%H:%M"), x.get("Canceled") is True))
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            continue
+    if len(_arr_cache) > 20:
+        _arr_cache.clear()
+    _arr_cache[k] = (time.time(), out)
+    return out
+
+
+def trouble_train(tr, f, trains, now):
+    """The train that needs a plan B: one of yours cancelled (also a little while ago), or the shown one very late
+    (at least max(10, 2 x threshold) min, by Trafikverket or by the app's estimate)."""
+    gone = cancelled_train(tr, f, trains, now)
+    if gone:
+        return gone, "cancelled"
+    bad = max(10, 2 * THRESH)
+    if f and not f["departed"]:
+        p = f.get("prediction") if f.get("likely_late") else None
+        if f["delay"] >= bad or (p and p["delay"] >= bad):
+            return f, "late"
+    return None, None
+
+
+def _hm_dt(day, s):
+    return datetime.combine(day, hm(s), TZ) if s else None
+
+
+def travel_options(tr, f, trains, now, with_buses=True):
+    """Every way to get there soon, trains and buses together, sorted by when you ARRIVE: from each option the
+    expected departure, the arrival, the walk there and when to leave home. The fastest reachable one is marked.
+    Around a train in trouble (cancelled or very late) it looks before and after that train; otherwise ahead from
+    now. Buses only towards the city (to_station), where the Trafiklab stops are set up."""
+    day = now.date()
+    bad, reason = trouble_train(tr, f, trains, now)
+    around = _hm_dt(day, bad["planned"]) if bad else now
+    items = []
+    soon = [x for x in trains if x is bad or (x["status"] != "cancelled" and not x["departed"]
+                                               and _hm_dt(day, x["expected"]) >= now)]
+    soon = sorted(soon, key=lambda x: x["minutes"])[:5]
+    arr = {}
+    if soon:
+        try:
+            arr = train_arrivals(tr, day, _hm_dt(day, soon[0]["planned"]) - timedelta(minutes=5),
+                                 _hm_dt(day, soon[-1]["expected"]))
+        except Exception as e:
+            print(tr["key"], "arrival times failed:", e)
+    for x in soon:
+        a = arr.get(str(x["id"]))
+        leave = _hm_dt(day, x["expected"]) - timedelta(minutes=WALK_STATION)
+        items.append({"mode": "train", "id": str(x["id"]), "line": None, "planned": x["planned"],
+                      "depart": x["expected"], "delay": x["delay"], "cancelled": x["status"] == "cancelled",
+                      "arrive": a[1] if a else None, "arrive_planned": a[0] if a else None,
+                      "where": x.get("track"), "walk": WALK_STATION, "leave": leave.strftime("%H:%M"),
+                      "reachable": leave >= now - timedelta(minutes=1), "no_bike": bool(x.get("no_bike")),
+                      "likely": (x.get("prediction") or {}).get("delay") if x.get("likely_late") else None,
+                      "mine": x is bad})
+    bus_err = None
+    if with_buses and BUS_ON and tr["to"] == UP and tr["key"] != "evening":
+        try:
+            before = BUS_WINDOW if bad else 0
+            for b in buses(True, around, before, 60 if not bad else BUS_WINDOW + 15, limit=5):
+                leave = _hm_dt(day, b["expected"]) - timedelta(minutes=WALK_BUS)
+                items.append({"mode": "bus", "id": f'{b["trip"][0]}:{b["trip"][1]}', "line": b["line"],
+                              "planned": b["planned"], "depart": b["expected"], "delay": b["delay"],
+                              "cancelled": b["cancelled"] or b.get("arrival_cancelled", False),
+                              "arrive": b["arrives"], "arrive_planned": None, "where": b["platform"],
+                              "stop": b["stop"], "walk": WALK_BUS, "leave": leave.strftime("%H:%M"),
+                              "reachable": leave >= now - timedelta(minutes=1), "no_bike": False, "likely": None,
+                              "mine": False, "trip": b["trip"]})
+        except Exception as e:
+            bus_err = str(e) if isinstance(e, TrafikverketError) else type(e).__name__
+    def key(o):
+        arrive = o["arrive"] or "99:99"
+        return (o["cancelled"] or not o["reachable"], arrive, o["depart"])
+    items.sort(key=key)
+    best = next((o for o in items if not o["cancelled"] and o["reachable"] and o["arrive"] and not o["mine"]), None)
+    for o in items:
+        o["best"] = o is best
+    return {"reason": reason, "trouble": bad and bad["planned"], "open": bool(bad), "to": tr["to"],
+            "list": items, "best": best and {k: best.get(k) for k in ("mode", "line", "id", "depart", "arrive", "leave",
+                                                                        "where", "stop")},
+            "bus_error": bus_err, "buses": bool(BUS_ON and tr["to"] == UP and tr["key"] != "evening"),
+            "walk_station": WALK_STATION, "walk_bus": WALK_BUS, "updated": now.strftime("%H:%M")}
+
+
+def best_text(opts):
+    """"Fastest: bus 110 07:16, arrives 07:40." for the cancellation push, or None."""
+    b = (opts or {}).get("best")
+    if not b:
+        return None
+    what = T("o_bus", x=b["line"]) if b["mode"] == "bus" else T("o_train", x=b["id"])
+    return T("o_best", w=what, d=b["depart"], a=b["arrive"])
+
+
+def options_for_page(key, now):
+    """The options card the page asks for on a normal day (collapsed card opened): cached two minutes."""
+    tr = next((x for x in trips_for(now.date()) if x["key"] == key), None)
+    if not tr:
+        return None
+    with lock:
+        st = state["trips"].get(key) or {}
+        if st.get("options"):
+            return st["options"]
+        trains = list(st.get("trains") or [])
+    k = (key, now.date().isoformat())
+    hit = _opt_cache.get(k)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    f = focus(trains, now, tr["usual"])
+    card = travel_options(tr, f, trains, now)
+    if len(_opt_cache) > 20:
+        _opt_cache.clear()
+    _opt_cache[k] = (time.time(), card)
+    return card
+
+
+def bus_stops(trip_id, start_date, now):
+    """The stops of a bus trip shown in the options (tapped on the page), with planned and expected times."""
+    calls = bus_trip(trip_id, start_date, ttl=120)
+    out = []
+    for c in calls:
+        st = c.get("stop") if isinstance(c.get("stop"), dict) else {}
+        p = tl_time(c.get("scheduledDeparture") or c.get("scheduledArrival"))
+        r = tl_time(c.get("realtimeDeparture") or c.get("realtimeArrival")) or p
+        if not p:
+            continue
+        out.append({"name": str(st.get("name") or "")[:60], "time": r.strftime("%H:%M"),
+                    "late": max(0, round((r - p).total_seconds() / 60)), "planned": p.strftime("%H:%M"),
+                    "passed": r < now - timedelta(minutes=1)})
+    return out
 
 
 # ---------------------------------------------------------------- traffic messages (disruptions)
@@ -1430,8 +1594,7 @@ def _alert_text(kind, tr, x, n, trains, extra):
     if kind == "cancelled":
         nxt = next((y for y in trains if y["minutes"] > x["minutes"] and y["status"] != "cancelled"
                     and not y["departed"]), None)
-        tail = " ".join(([T("a_next", t=nxt["expected"])] if nxt else []) +
-                        ([T("a_bus", b=extra["bus"])] if extra.get("bus") else []))
+        tail = extra["bus"] if extra.get("bus") else (T("a_next", t=nxt["expected"]) if nxt else "")
         return T("a_cancel", t=t), (T("a_cancel_m", t=t, f=frm, x=x["to"]) + " " + tail).strip()
     if kind == "delayed":
         return T("a_delay", t=t, n=n), T("a_delay_m", f=frm, e=x["expected"])
@@ -1974,17 +2137,20 @@ def refresh(now):
                 bc = None
             if trains:
                 record(now.date(), tr["key"], trains)
-            al = s.get("alert")
+            al, opts = s.get("alert"), None
+            try:
+                if trouble_train(tr, f, trains, now)[0]:
+                    opts = travel_options(tr, f, trains, now)
+            except Exception as e:
+                print(tr["key"], "travel options failed:", e)
             try:
                 settle_pushes(tr["key"], now.date(), trains)
-                nb = next((b for b in ((bc or {}).get("list") or []) if not b["cancelled"] and not b.get("gone")), None)
-                al = alert_step(tr, trains, f, now, dis, bus=nb and f'{nb["line"]} {nb["expected"]}',
-                                basis=sensor_basis(f))
+                al = alert_step(tr, trains, f, now, dis, bus=best_text(opts), basis=sensor_basis(f))
             except Exception as e:
                 print(tr["key"], "alerts failed:", e)
             with lock:
                 s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx, bus=bc,
-                         accuracy=accuracy(tr["key"], now.date()), alert=al,
+                         accuracy=accuracy(tr["key"], now.date()), alert=al, options=opts,
                          report=monthly_report(tr["key"], tr["usual"], now.date()))
             publish(tr, f)
         except Exception as e:
@@ -2083,6 +2249,30 @@ class H(BaseHTTPRequestHandler):
 
     def _get(self):
         path, _, qs = self.path.partition("?")
+        if path.endswith("/api/options"):
+            key = (urllib.parse.parse_qs(qs).get("trip") or [""])[0]
+            if not re.fullmatch(r"[a-z_]{1,20}", key):
+                return self._send(400, b'{"error": "bad request"}', "application/json")
+            card = options_for_page(key, datetime.now(TZ))
+            if card is None:
+                return self._send(404, b'{"error": "no such trip today"}', "application/json")
+            return self._send(200, json.dumps(card).encode(), "application/json")
+        if path.endswith("/api/bustrip"):
+            q = urllib.parse.parse_qs(qs)
+            key, bid = (q.get("trip") or [""])[0], (q.get("id") or [""])[0]
+            if not re.fullmatch(r"[a-z_]{1,20}", key) or not re.fullmatch(r"[\w.\-]{1,80}:\d{4}-\d{2}-\d{2}", bid):
+                return self._send(400, b'{"error": "bad request"}', "application/json")
+            now = datetime.now(TZ)
+            card = options_for_page(key, now) or {}
+            if not any(o["mode"] == "bus" and o["id"] == bid for o in card.get("list") or []):
+                return self._send(404, b'{"error": "not one of the buses shown"}', "application/json")
+            tid, sd = bid.rsplit(":", 1)
+            try:
+                stops = bus_stops(tid, sd, now)
+            except Exception as e:
+                print("bus trip failed:", type(e).__name__)
+                return self._send(502, b'{"error": "bus trip unavailable"}', "application/json")
+            return self._send(200, json.dumps({"id": bid, "stops": stops}).encode(), "application/json")
         if path.endswith("/api/route"):
             q = urllib.parse.parse_qs(qs)
             key, ident = (q.get("trip") or [""])[0], (q.get("train") or [""])[0]

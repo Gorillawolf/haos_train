@@ -1,5 +1,5 @@
 name: "Morning Train"
-version: "1.9.3"
+version: "1.10.0"
 slug: morning_train
 description: "Is my Storvreta → Uppsala train on time? Live from Trafikverket."
 url: "https://github.com/Gorillawolf/haos_train"
@@ -38,6 +38,8 @@ options:
   bus_stop: ""
   bus_city_stop: ""
   bus_window_minutes: 30
+  walk_to_station_minutes: 0
+  walk_to_bus_minutes: 0
   trafiklab_calls_per_30_days: 80000
   mqtt: false
 schema:
@@ -66,6 +68,8 @@ schema:
   bus_stop: str?
   bus_city_stop: str?
   bus_window_minutes: int(5,90)
+  walk_to_station_minutes: int(0,60)?
+  walk_to_bus_minutes: int(0,60)?
   trafiklab_calls_per_30_days: int(100,1000000)
   mqtt: bool
   mqtt_host: str?

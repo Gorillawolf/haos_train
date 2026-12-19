@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.0
+- **Other ways to get there.** One card with trains and buses together on a time axis, sorted by when you *arrive*: each option shows departure, a bar to its arrival time, the walk there and *when to leave*; the fastest one you can still make is marked, and the bottom line says "Leave 06:56 for bus 115 · arrives 07:25". It opens by itself when your train is cancelled or very late (looking before and after it); on a normal day it's a closed card that fetches when you tap it. Tap a train to see its stops, tap a bus to see its stops and times. Buses need the Trafiklab key; only buses that really reach the city are shown.
+- New settings *walk_to_station_minutes* and *walk_to_bus_minutes*.
+- The cancellation push now names the fastest way: *❌ 07:20 är inställt … Snabbast: buss 115 07:00, framme 07:25.*
+
 ## 1.9.3
 - **Calmer pushes.** The app now decides when something is worth a notification and publishes it as `alert_id`, `alert_kind`, `alert_title`, `alert_message` and `alert_train` (they change only when a push is due). For your usual trains: cancelled, track change and a new disruption come at once (once each); "late" comes when it reaches your threshold and then only when it is **5 min worse** than the last push (setting *alert_step_minutes*), never for small ups and downs; an estimate must hold for **two polls in a row** first and uses the low end of its usual range; at most one delay push every 5 minutes; "on time again" only once, after a push. Nothing is resent after a restart. The example automation (`examples/train_delay_notification.yaml`) is now a few lines that just send the alert — **replace your old one with it**.
 - **Fairer accuracy.** The first estimate a train got is scored now (before, it was overwritten until 2 stops away, which flattered it). The page shows accuracy per distance (before it started, 5+ stops, 3–4 stops, 2 stops; app and Trafikverket side by side) and how often a "likely late" push was right (the train really left late). New sensor attributes `push_accuracy` and `pushes_scored`. Old trips count as "2 stops away".

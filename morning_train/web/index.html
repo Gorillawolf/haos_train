@@ -30,6 +30,26 @@ h2{font-size:15px;font-weight:600;color:var(--mute);margin:0 0 16px}
 .dot{cursor:pointer}
 .back{border:0;background:var(--line);color:var(--ink);font:inherit;font-size:14px;font-weight:600;padding:6px 12px;border-radius:99px;cursor:pointer;margin-top:12px}
 .loading{color:var(--mute);font-size:14px}
+.optbtn{width:100%;display:flex;justify-content:space-between;align-items:center;border:0;background:none;color:var(--ink);font:inherit;font-weight:650;padding:0;cursor:pointer;text-align:left}
+.optbtn span{color:var(--mute);font-weight:500;font-size:14px}
+.opts.trouble{border-left:6px solid var(--bad);border-radius:0 22px 22px 0}
+.oax{display:grid;grid-template-columns:92px minmax(0,1fr) 46px;gap:8px;font-size:11px;color:var(--mute);margin-top:10px}
+.oax div{position:relative;height:14px}.oax div span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.orow{display:grid;grid-template-columns:92px minmax(0,1fr) 46px;gap:8px;align-items:center;padding:9px 0;border-top:1px solid var(--line);cursor:pointer}
+.oa{text-align:right;font-weight:650;font-size:15px}.oa small{display:block;font-size:11px;font-weight:500;color:var(--mute)}
+.otr:before{content:"";position:absolute;left:0;right:0;top:11px;height:2px;background:var(--line)}
+.orow .ol{font-size:13px;line-height:1.25}.orow .ol b{font-size:16px}.orow .ol small{display:block;color:var(--mute);font-size:11.5px}
+.otr{position:relative;height:24px}
+.ob{position:absolute;top:4px;height:16px;border-radius:5px;min-width:6px}
+.ob.tn{background:var(--ok)}.ob.bus{background:#6d5fd3}.ob.x{background:var(--bad);text-decoration:line-through}
+.ob.best{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--ink)}
+.ow{position:absolute;top:11px;height:2px;background:var(--mute);opacity:.5}
+.orow.gone{opacity:.45}
+.fast{font-size:11px;font-weight:650;padding:1px 6px;border-radius:99px;background:var(--ok);color:#fff;margin-left:4px;vertical-align:2px}
+.olg{display:flex;gap:12px;font-size:12px;color:var(--mute);margin-top:8px}.olg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+.oleave{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:14px}
+.bstops{grid-column:1/-1;margin:4px 0 0 0;padding:6px 0 0 12px;border-left:3px solid #6d5fd3;font-size:13px}
+.bstops div{display:flex;justify-content:space-between;padding:2px 0}.bstops .p{color:var(--mute)}
 .row .t{font-weight:650;width:56px}.row .d{flex:1;color:var(--mute);font-size:14px}
 .pill{font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;color:#fff;background:var(--c)}
 .hist{display:flex;gap:6px;flex-wrap:wrap}
@@ -123,6 +143,11 @@ const I18N={
   ahead:'Train ahead ({x}): +{d} min',aheadl:'learning what it means: {n} of {m} times so far',
   busalt:'Bus instead, around {t}',busnext:'Buses to {x}',busarr:'arr. {x} {t}',busstop:'stop {p}',
   buserr:'Bus times unavailable',busnone:'No buses at this time.',
+  o_title:'Other ways to {x}',o_sub:'Sorted by when you arrive{w}',o_walk:' · walk included',o_open:'Show',
+  o_bus:'Bus {x}',o_train:'Train {x}',o_track:'track {x}',o_stop:'stop {x}',o_fast:'fastest',o_cx:'cancelled',
+  o_leave:'Leave {t} for {w} · arrives {a}',o_none:'No other trains or buses in the next hour.',o_lt:'Train',o_lb:'Bus',o_lw:'Walk',o_arr:'Arrives',
+  o_nokey:'Add a Trafiklab key in the settings to see buses here too.',o_buserr:'Bus times unavailable: {x}',
+  o_trouble_c:'Your {t} is cancelled',o_trouble_l:'Your {t} is very late',o_missed:'too late to reach',
   picked:'You picked this train',backnext:'← Back to the next train',loading:'Loading the route…',rerr:'Route unavailable'},
  sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
   nothing:'Inga avgångar mellan {a} och {b}.',where:'Var är tåget?',mine:'Din station',dest:'Slutstation',
@@ -151,6 +176,11 @@ const I18N={
   ahead:'Tåget före ({x}): +{d} min',aheadl:'lär sig vad det betyder: {n} av {m} gånger hittills',
   busalt:'Buss i stället, runt {t}',busnext:'Bussar till {x}',busarr:'framme {x} {t}',busstop:'läge {p}',
   buserr:'Busstider saknas',busnone:'Inga bussar den här tiden.',
+  o_title:'Andra sätt till {x}',o_sub:'Sorterat efter när du är framme{w}',o_walk:' · gångtid inräknad',o_open:'Visa',
+  o_bus:'Buss {x}',o_train:'Tåg {x}',o_track:'spår {x}',o_stop:'läge {x}',o_fast:'snabbast',o_cx:'inställd',
+  o_leave:'Gå {t} till {w} · framme {a}',o_none:'Inga andra tåg eller bussar inom en timme.',o_lt:'Tåg',o_lb:'Buss',o_lw:'Gång',o_arr:'Framme',
+  o_nokey:'Lägg till en Trafiklab-nyckel i inställningarna så syns bussar här också.',o_buserr:'Busstider saknas: {x}',
+  o_trouble_c:'Ditt {t} är inställt',o_trouble_l:'Ditt {t} är mycket sent',o_missed:'hinner inte',
   picked:'Du valde det här tåget',backnext:'← Tillbaka till nästa tåg',loading:'Hämtar rutten…',rerr:'Rutten saknas'}};
 let LANG='en';
 const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]??k).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
@@ -231,6 +261,57 @@ function reportCard(rep){
   const rows=r.departures.length>1?r.departures.map(x=>`<div class="rrow"><b>${esc(x.planned)}</b><span></span><b>${x.on_time_pct??'–'}%</b>${bar(x.on_time_pct)}<small>${line(x)}</small></div>`).join(''):'';
   return `<div class="card"><h2>${tx('report')} · ${esc(r.label)}</h2>${chips}<div class="rbig">${a.on_time_pct??'–'}%<small>${tx('ontimep')}</small></div>${bar(a.on_time_pct)}<div class="meta">${r.scope==='usual'?tx('ryours'):tx('rall')}: ${line(a)}</div>${rows}</div>`;
 }
+// Other ways to get there: trains and buses on one time axis, sorted by arrival. Opens by itself when your train
+// is cancelled or very late (the server sends it with the status); otherwise a closed card that fetches on tap.
+const OPTS={},OPEN={},BSTOPS={};
+const shortTo=s=>String(s||'').replace(/ C$/,'');
+async function openOpts(k){
+  OPEN[k]=true;render(LAST);
+  if(OPTS[k]&&Date.now()-OPTS[k].at<60000)return;
+  try{const r=await fetch(`api/options?trip=${encodeURIComponent(k)}`);OPTS[k]={at:Date.now(),card:r.ok?await r.json():null,err:!r.ok}}
+  catch(x){OPTS[k]={at:Date.now(),card:null,err:true}}
+  render(LAST);
+}
+function closeOpts(k){OPEN[k]=false;render(LAST)}
+async function busStops(k,id){
+  if(BSTOPS[id]){delete BSTOPS[id];render(LAST);return}
+  BSTOPS[id]={loading:true};render(LAST);
+  try{const r=await fetch(`api/bustrip?trip=${encodeURIComponent(k)}&id=${encodeURIComponent(id)}`);BSTOPS[id]=r.ok?await r.json():{err:true}}
+  catch(x){BSTOPS[id]={err:true}}
+  render(LAST);
+}
+function optTap(k,mode,id){if(mode==='bus')busStops(k,id);else choose(id)}
+function optsCard(k,T){
+  const auto=T.options,card=auto||(OPTS[k]&&OPTS[k].card),open=!!auto||OPEN[k];
+  const title=tx('o_title',{x:esc(shortTo(T.to))});
+  if(!open)return `<div class="card opts"><button class="optbtn" onclick="openOpts('${k}')">🚆 🚌 ${title}<span>${tx('o_open')} ›</span></button></div>`;
+  const head=auto?`<div class="optbtn">${title}</div>`:`<button class="optbtn" onclick="closeOpts('${k}')">${title}<span>✕</span></button>`;
+  if(!card)return `<div class="card opts">${head}<div class="loading" style="margin-top:8px">${OPTS[k]&&OPTS[k].err?tx('rerr'):tx('loading')}</div></div>`;
+  const L=card.list||[];
+  const sub=`<div class="meta" style="margin-top:2px">${card.trouble?`<b style="color:var(--bad)">${tx(card.reason==='cancelled'?'o_trouble_c':'o_trouble_l',{t:esc(card.trouble)})}</b> · `:''}${tx('o_sub',{w:(card.walk_station||card.walk_bus)?tx('o_walk'):''})}</div>`;
+  if(!L.length)return `<div class="card opts${card.trouble?' trouble':''}">${head}${sub}<div class="meta">${tx('o_none')}</div></div>`;
+  const tm=[];L.forEach(o=>{tm.push(mins(o.leave),mins(o.depart));if(o.arrive)tm.push(mins(o.arrive))});
+  const lo=Math.floor(Math.min(...tm)/10)*10,hi=Math.max(lo+30,Math.ceil(Math.max(...tm)/10)*10),pct=m=>(m-lo)/(hi-lo)*100;
+  const fmt=m=>String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+  const step=hi-lo>150?60:hi-lo>60?30:hi-lo>30?15:10,ticks=[];
+  for(let m=Math.ceil(lo/step)*step;m<=hi;m+=step)ticks.push(m);
+  const rows=L.map(o=>{
+    const name=o.mode==='bus'?tx('o_bus',{x:esc(o.line)}):tx('o_train',{x:esc(o.id)});
+    const where=o.where?' · '+tx(o.mode==='bus'?'o_stop':'o_track',{x:esc(o.where)}):'';
+    const d=mins(o.depart),a=o.arrive?mins(o.arrive):d+20,lv=mins(o.leave);
+    const walk=o.walk?`<div class="ow" style="left:${pct(lv)}%;width:${Math.max(0,pct(d)-pct(lv))}%"></div>`:'';
+    const bar=`<div class="ob ${o.cancelled?'x':o.mode==='bus'?'bus':'tn'}${o.best?' best':''}" style="left:${pct(d)}%;width:${Math.max(3,pct(a)-pct(d))}%"></div>`;
+    const arr=o.cancelled?`<div class="oa" style="color:var(--bad);font-size:12px">${tx('o_cx')}</div>`:`<div class="oa">${o.arrive?esc(o.arrive):'–'}</div>`;
+    const late=o.delay>=1&&!o.cancelled?` <span style="color:var(--late);font-size:12px">+${o.delay}</span>`:'';
+    const extra=o.mode==='bus'&&BSTOPS[o.id]?`<div class="bstops">${BSTOPS[o.id].loading?`<span class="loading">${tx('loading')}</span>`:BSTOPS[o.id].err?tx('rerr'):BSTOPS[o.id].stops.map(s=>`<div class="${s.passed?'p':''}"><span>${esc(s.name)}</span><span>${esc(s.time)}${s.late?` <small style="color:var(--late)">+${s.late}</small>`:''}</span></div>`).join('')}</div>`:'';
+    return `<div class="orow${!o.reachable&&!o.cancelled?' gone':''}" role="button" tabindex="0" onclick="optTap('${k}','${o.mode}','${esc(o.id)}')"><div class="ol"><b>${esc(o.depart)}</b>${late}${o.best?`<span class="fast">${tx('o_fast')}</span>`:''}<small>${name}${where}${o.no_bike?' · 🚲✕':''}${!o.reachable&&!o.cancelled?' · '+tx('o_missed'):''}</small></div><div class="otr">${walk}${bar}</div>${arr}${extra}</div>`;
+  }).join('');
+  const b=card.best,bw=b?(b.mode==='bus'?tx('o_bus',{x:esc(b.line)}):tx('o_train',{x:esc(b.id)})).toLowerCase():'';
+  const leave=b?`<div class="oleave">🚶 ${tx('o_leave',{t:`<b>${esc(b.leave)}</b>`,w:bw,a:esc(b.arrive)})}</div>`:'';
+  const note=!card.buses?`<div class="meta">${tx('o_nokey')}</div>`:card.bus_error?`<div class="meta">${tx('o_buserr',{x:esc(card.bus_error)})}</div>`:'';
+  return `<div class="card opts${card.trouble?' trouble':''}">${head}${sub}<div class="oax"><span></span><div>${ticks.map(m=>`<span style="left:${pct(m)}%">${fmt(m)}</span>`).join('')}</div><span style="text-align:right">${tx('o_arr')}</span></div>${rows}
+    <div class="olg"><span><i style="background:var(--ok)"></i>${tx('o_lt')}</span><span><i style="background:#6d5fd3"></i>${tx('o_lb')}</span><span><i style="background:var(--mute);height:2px;opacity:.5"></i>${tx('o_lw')}</span></div>${leave}${note}</div>`;
+}
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
 // A train tapped in "All departures" or on the timeline: shown at the top with its stops and arrival times,
@@ -306,7 +387,7 @@ function render(d){
     <div class="status">${txt}</div>${likely?confLine(p):''}
     <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}${bikeTag(f)}</div>${aheadLine(f)}
     ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${isPick?'':wxLine(T.weather)}${basis}${isPick?`<button class="back" onclick="unpick()">${tx('backnext')}</button>`:''}</div>`;
-    h+=busCard(T.bus)+alertCard(T.disruptions)+nearCard(T.nearby);
+    h+=(T.options?optsCard(key,T):busCard(T.bus))+alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     else if(isPick){
       const c=ROUTES[key+':'+f.id];
@@ -314,6 +395,7 @@ function render(d){
       else h+=`<div class="card"><h2>${tx('where')}</h2><div class="loading">${c&&c.err?tx('rerr'):tx('loading')}</div></div>`;
       if(!c||(!c.busy&&Date.now()-c.at>=60000))loadRoute(key,f.id);
     }
+    if(!T.options&&key!=='to_gavle')h+=optsCard(key,T);
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
       const dots=T.trains.map(x=>{const p=pos(x),me=x.id===f.id,show=me||(p-lastL>=12&&Math.abs(p-fp)>=12);if(show&&!me)lastL=p;
