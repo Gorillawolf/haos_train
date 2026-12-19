@@ -37,6 +37,9 @@ configuration:
   delay_threshold_minutes:
     name: Late from (minutes)
     description: How many minutes late counts as delayed.
+  alert_step_minutes:
+    name: Push again when it gets this much worse (minutes)
+    description: After the first "late" push, the next one comes only when the delay is this much worse (e.g. +3, then +8). Small ups and downs never send a push.
   delay_growth_per_stop:
     name: Assumed extra delay per stop (minutes)
     description: Only used until the app has learned from your trips.

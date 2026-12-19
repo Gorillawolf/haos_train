@@ -37,6 +37,9 @@ configuration:
   delay_threshold_minutes:
     name: Försenat från (minuter)
     description: Hur många minuter sent som räknas som försenat.
+  alert_step_minutes:
+    name: Ny notis när det blivit så här mycket värre (minuter)
+    description: Efter första "sen"-notisen kommer nästa först när förseningen ökat så här mycket (t.ex. +3, sedan +8). Små upp- och nedgångar ger aldrig någon notis.
   delay_growth_per_stop:
     name: Antagen extra försening per station (min)
     description: Används bara tills appen har lärt sig av dina resor.

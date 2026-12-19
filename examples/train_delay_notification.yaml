@@ -1,82 +1,31 @@
 alias: "Morgontåg: notiser"
 description: >-
-  Notiser till din telefon om ditt morgontåg från Storvreta: försenat, inställt,
-  troligen sent (appens tidiga varning, innan Trafikverket), spårändring,
-  trafikstörning och när det går i tid igen. Bara vardagar och före avgång.
-  Ändra mina_tag till dina tider och notify-tjänsten till din telefon.
+  Notiser till din telefon om dina morgontåg: inställt, försenat, troligen sent (appens tidiga varning),
+  spårändring, trafikstörning och när det går i tid igen.
+  Appen bestämmer själv när något är värt en notis (attributet alert_id ändras bara då): första notisen när
+  tåget når din gräns, sedan bara när det blivit minst alert_step_minutes (5) min värre, aldrig för små
+  upp- och nedgångar, högst en förseningsnotis var 5:e minut, och "i tid igen" bara en gång.
+  Vilka tåg som gäller styrs av usual_departure i appens inställningar. Byt notify-tjänsten till din telefon.
 mode: queued
 triggers:
   - trigger: state
     entity_id: sensor.morning_train
-variables:
-  mina_tag: ["06:42", "07:12"]
-  ny: "{{ trigger.to_state.state if trigger.to_state else 'unknown' }}"
-  ny_planned: "{{ trigger.to_state.attributes.get('planned') if trigger.to_state else none }}"
-  ny_expected: "{{ trigger.to_state.attributes.get('expected') if trigger.to_state else none }}"
-  samma_tag: >-
-    {{ trigger.from_state is not none and trigger.from_state.attributes.get('planned') == ny_planned }}
-  gammal: "{{ trigger.from_state.state if samma_tag else 'on_time' }}"
-  meddelanden: >-
-    {% set ns = namespace(m=[]) %}
-    {% set na = trigger.to_state.attributes if trigger.to_state else {} %}
-    {% set ga = trigger.from_state.attributes if samma_tag else {} %}
-    {% set d, gd = (na.get('delay_minutes') or 0) | int(0), (ga.get('delay_minutes') or 0) | int(0) %}
-    {% set p, gp = (na.get('predicted_delay_minutes') or 0) | int(0), (ga.get('predicted_delay_minutes') or 0) | int(0) %}
-    {% set lik, glik = na.get('likely_late', false), ga.get('likely_late', false) %}
-    {% if ny == 'cancelled' and gammal != 'cancelled' %}
-      {% set ns.m = ns.m + [{'id': 'tid', 'title': '❌ ' ~ ny_planned ~ ' är inställt',
-        'message': 'Tåget från Storvreta mot Uppsala är inställt. ' ~ (('Buss ' ~ na.get('next_bus')
-          ~ (', framme ' ~ na.get('next_bus_arrives') if na.get('next_bus_arrives') else '') ~ '.')
-          if na.get('next_bus') else 'Kolla nästa avgång i appen.')}] %}
-    {% elif ny == 'delayed' and (gammal != 'delayed' or (d - gd) | abs >= 2) %}
-      {% set ns.m = ns.m + [{'id': 'tid', 'title': '⚠️ ' ~ ny_planned ~ ' försenat ' ~ d ~ ' min',
-        'message': 'Beräknad avgång från Storvreta ' ~ na.get('expected') ~ '.'}] %}
-    {% elif lik and (not glik or (p - gp) | abs >= 2) %}
-      {% set ns.m = ns.m + [{'id': 'tid', 'title': '🔮 ' ~ ny_planned ~ ' troligen ~' ~ p ~ ' min sen',
-        'message': (na.get('prediction_basis') or '')
-          ~ ((' (' ~ na.get('prediction_confidence') ~ ')') if na.get('prediction_confidence') else '')
-          ~ '. Trafikverket säger fortfarande i tid. Troligen avgång ~' ~ na.get('predicted_expected') ~ '.'}] %}
-    {% elif ny == 'on_time' and not lik and (gammal in ['delayed', 'cancelled'] or glik) %}
-      {% set ns.m = ns.m + [{'id': 'tid', 'title': '✅ ' ~ ny_planned ~ ' går i tid igen',
-        'message': 'Avgång från Storvreta ' ~ ny_planned ~ ' som vanligt.'}] %}
-    {% endif %}
-    {% if na.get('track_changed') and not ga.get('track_changed') %}
-      {% set ns.m = ns.m + [{'id': 'spar', 'title': '🔀 ' ~ ny_planned ~ ' går från spår ' ~ na.get('track'),
-        'message': ('Spårändrat' ~ (', var spår ' ~ na.get('previous_track') if na.get('previous_track') else '')) ~ '.'}] %}
-    {% endif %}
-    {% set dis, gdis = na.get('disruption'), (trigger.from_state.attributes.get('disruption') if trigger.from_state else none) %}
-    {% if dis and dis != gdis %}
-      {% set first = (na.get('disruptions') or [{}])[0] %}
-      {% set ns.m = ns.m + [{'id': 'storning', 'title': '🚧 Trafikstörning: ' ~ dis,
-        'message': (first.get('description') or 'Kan påverka ditt tåg ' ~ ny_planned ~ '.')}] %}
-    {% endif %}
-    {{ ns.m }}
+    attribute: alert_id
 conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.attributes.get('alert_id') not in [none, ''] }}"
   - condition: time
-    after: "05:30:00"
-    before: "08:15:00"
     weekday: [mon, tue, wed, thu, fri]
-  # Bara dina tåg
-  - condition: template
-    value_template: "{{ ny_planned in mina_tag }}"
-  # Bara om något hänt som är värt en notis
-  - condition: template
-    value_template: "{{ meddelanden | count > 0 }}"
-  # Inte efter att tåget har gått
-  - condition: template
-    value_template: >-
-      {% set t = ny_expected or ny_planned %}
-      {{ t is string and now().strftime('%H:%M') <= t }}
 actions:
-  - repeat:
-      for_each: "{{ meddelanden }}"
-      sequence:
-        - action: notify.mobile_app_YOUR_PHONE
-          data:
-            title: "{{ repeat.item.title }}"
-            message: "{{ repeat.item.message }}"
-            data:
-              push:
-                interruption-level: time-sensitive
-              apns_headers:
-                apns-collapse-id: "morgontag-{{ repeat.item.id }}"
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      title: "{{ trigger.to_state.attributes.alert_title }}"
+      message: "{{ trigger.to_state.attributes.alert_message }}"
+      data:
+        push:
+          interruption-level: >-
+            {{ 'time-sensitive' if trigger.to_state.attributes.alert_kind in
+               ['cancelled', 'delayed', 'predicted', 'track'] else 'active' }}
+        apns_headers:
+          # One notification per train on the lock screen: a newer one replaces the older
+          apns-collapse-id: "morgontag-{{ trigger.to_state.attributes.alert_train }}"

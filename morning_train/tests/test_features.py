@@ -113,7 +113,8 @@ def test_accuracy_compares_early_estimate_with_outcome(make_app, fake):
     acc = app.load_hist()["_accuracy"]["morning"][f"{D}:8000"]
     assert (acc["pred"], acc["tv"], acc["final"]) == (5, 0, 6)
     a = app.state["trips"]["morning"]["accuracy"]
-    assert a == {"trips": 1, "days": 30, "app_within_2": 100, "tv_within_2": 0, "app_avg_error": 1.0, "tv_avg_error": 6.0}
+    assert {k: a[k] for k in ("trips", "days", "app_within_2", "tv_within_2", "app_avg_error", "tv_avg_error")} == \
+        {"trips": 1, "days": 30, "app_within_2": 100, "tv_within_2": 0, "app_avg_error": 1.0, "tv_avg_error": 6.0}
 
 
 def test_no_estimate_recorded_when_close_or_cancelled(make_app, fake):
@@ -128,7 +129,7 @@ def test_no_estimate_recorded_when_close_or_cancelled(make_app, fake):
 
 def test_accuracy_window_and_empty(make_app):
     app = make_app()
-    assert app.accuracy("morning", D) == {"trips": 0, "days": 30}
+    assert app.accuracy("morning", D)["trips"] == 0
     h = {"_accuracy": {"morning": {
         "old": {"date": str(D - timedelta(days=40)), "pred": 9, "tv": 9, "final": 0},
         "a": {"date": str(D), "pred": 4, "tv": 0, "final": 5},

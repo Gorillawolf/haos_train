@@ -107,7 +107,9 @@ const I18N={
   default:'Assuming +{r} min per stop (still learning).',usually:'Usually {a}–{b} min.',
   still:'Trafikverket still says {v}.',ontime:'on time',plus:'+{n} min',lik:'likely ~{x}',likp:'likely +{n} min',
   noresp:'Add-on not responding.',disr:'Traffic disruption',upd:'Updated {x}',clear:'Expected to clear {x}',
-  moved:'Track changed',was:'was {x}',acc:'Prediction accuracy',accsub:'Last {d} days, {n} trips: how often the estimate made 2+ stops away was within ±2 min.',
+  moved:'Track changed',was:'was {x}',acc:'Prediction accuracy',accsub:'Last {d} days, {n} trips: how often the first estimate was within ±2 min of how late the train really left.',
+  hz_early:'Before it started',hz_far:'5+ stops away',hz_mid:'3–4 stops away',hz_near:'2 stops away',hzh:'By distance (app / Trafikverket)',
+  push:'“Likely late” pushes: {r} of {n} right ({p}%) — the train really left late.',
   app:'This app',tv:'Trafikverket at the same time',avg:'Average error {a} min (Trafikverket {b} min).',accnone:'Not measured yet. Results appear after the first trips with an early estimate.',
   wx_snow:'Snow',wx_leaves:'Leaves on the line',wx_cold:'Hard frost',wx_wind:'Strong wind',wx_rain:'Heavy rain',
   wxat:'Weather at {t}:',ms:'{n} m/s',wxlearned:'In {c} your trains are usually {n} min later than in calm weather ({s} trips).',
@@ -133,7 +135,9 @@ const I18N={
   default:'Antar +{r} min per station (lär sig fortfarande).',usually:'Brukar vara {a}–{b} min.',
   still:'Trafikverket säger fortfarande {v}.',ontime:'i tid',plus:'+{n} min',lik:'troligen ~{x}',likp:'troligen +{n} min',
   noresp:'Appen svarar inte.',disr:'Trafikstörning',upd:'Uppdaterad {x}',clear:'Väntas vara åtgärdat {x}',
-  moved:'Spårändrat',was:'var {x}',acc:'Träffsäkerhet',accsub:'Senaste {d} dagarna, {n} resor: hur ofta uppskattningen 2+ stationer före var inom ±2 min.',
+  moved:'Spårändrat',was:'var {x}',acc:'Träffsäkerhet',accsub:'Senaste {d} dagarna, {n} resor: hur ofta den första uppskattningen var inom ±2 min från hur sent tåget faktiskt gick.',
+  hz_early:'Innan det börjat köra',hz_far:'5+ stationer bort',hz_mid:'3–4 stationer bort',hz_near:'2 stationer bort',hzh:'Per avstånd (appen / Trafikverket)',
+  push:'”Troligen sen”-notiser: {r} av {n} rätt ({p} %) — tåget gick verkligen sent.',
   app:'Den här appen',tv:'Trafikverket vid samma tid',avg:'Snittfel {a} min (Trafikverket {b} min).',accnone:'Inte mätt än. Resultat visas efter de första resorna med en tidig uppskattning.',
   wx_snow:'Snö',wx_leaves:'Lövhalka',wx_cold:'Sträng kyla',wx_wind:'Hård vind',wx_rain:'Kraftigt regn',
   wxat:'Väder kl {t}:',ms:'{n} m/s',wxlearned:'Vid {c} brukar dina tåg vara {n} min senare än i lugnt väder ({s} resor).',
@@ -177,8 +181,15 @@ function accCard(a){
   return `<div class="card"><h2>${tx('acc')}</h2><div class="acc">
     <span>${tx('app')}</span><b>${a.app_within_2}%</b><div class="bar"><i style="width:${a.app_within_2}%"></i></div>
     <span>${tx('tv')}</span><b>${a.tv_within_2}%</b><div class="bar tv"><i style="width:${a.tv_within_2}%"></i></div></div>
-    <div class="meta">${tx('accsub',{d:a.days,n:a.trips})} ${tx('avg',{a:a.app_avg_error,b:a.tv_avg_error})}</div></div>`;
+    <div class="meta">${tx('accsub',{d:a.days,n:a.trips})} ${tx('avg',{a:a.app_avg_error,b:a.tv_avg_error})}</div>${hzRows(a)}${pushLine(a)}</div>`;
 }
+function hzRows(a){
+  const hz=(a.horizons||[]);
+  if(hz.length<2)return '';
+  return `<div class="meta" style="margin-top:12px"><b>${tx('hzh')}</b></div><div class="acc" style="margin-top:6px">${hz.map(b=>
+    `<span>${tx('hz_'+b.horizon)} <small style="color:var(--mute)">(${b.trips})</small></span><b>${b.app_within_2}% / ${b.tv_within_2}%</b><div class="bar"><i style="width:${b.app_within_2}%"></i></div>`).join('')}</div>`;
+}
+const pushLine=a=>a.push&&a.push.sent?`<div class="meta">${tx('push',{r:a.push.right,n:a.push.sent,p:a.push.percent})}</div>`:'';
 const WXI={snow:'❄️',leaves:'🍂',cold:'🥶',wind:'💨',rain:'🌧️'};
 const cname=c=>c?tx('wx_'+c).toLowerCase():'';
 function wxLine(w){
