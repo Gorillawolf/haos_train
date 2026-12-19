@@ -70,6 +70,12 @@ configuration:
   bus_city_stop:
     name: Busshållplats i stan
     description: 'Som Trafiklab skriver den. Tomt: stadens Centralstation, t.ex. Uppsala Centralstation.'
+  walk_to_station_minutes:
+    name: Gångtid till stationen (minuter)
+    description: Hemifrån till perrongen. Används för när du ska gå i Andra sätt att komma fram. 0 = räknas inte.
+  walk_to_bus_minutes:
+    name: Gångtid till busshållplatsen (minuter)
+    description: Hemifrån till din busshållplats.
   bus_window_minutes:
     name: Bussar runt ett inställt tåg (minuter)
     description: Hur långt före och efter det inställda tåget bussar visas.

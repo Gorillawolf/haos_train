@@ -70,6 +70,12 @@ configuration:
   bus_city_stop:
     name: City bus stop
     description: 'As Trafiklab names it. Empty: the city''s Centralstation, e.g. Uppsala Centralstation.'
+  walk_to_station_minutes:
+    name: Walk to the station (minutes)
+    description: From home to the platform. Used for when to leave in Other ways to get there. 0 = not counted.
+  walk_to_bus_minutes:
+    name: Walk to the bus stop (minutes)
+    description: From home to your bus stop.
   bus_window_minutes:
     name: Buses around a cancelled train (minutes)
     description: How far before and after the cancelled train to show buses.
