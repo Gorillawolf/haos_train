@@ -25,6 +25,11 @@ h2{font-size:15px;font-weight:600;color:var(--mute);margin:0 0 16px}
 .ends{display:flex;justify-content:space-between;color:var(--mute);font-size:12px;margin:14px 0 0;border-top:1px solid var(--line);padding-top:6px}
 .row{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
+.row.pk{cursor:pointer;border-radius:10px;margin:0 -8px;padding:11px 8px}.row.pk:hover{background:var(--line)}
+.row.pk.sel{background:var(--line);box-shadow:inset 4px 0 0 var(--ink)}
+.dot{cursor:pointer}
+.back{border:0;background:var(--line);color:var(--ink);font:inherit;font-size:14px;font-weight:600;padding:6px 12px;border-radius:99px;cursor:pointer;margin-top:12px}
+.loading{color:var(--mute);font-size:14px}
 .row .t{font-weight:650;width:56px}.row .d{flex:1;color:var(--mute);font-size:14px}
 .pill{font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;color:#fff;background:var(--c)}
 .hist{display:flex;gap:6px;flex-wrap:wrap}
@@ -115,7 +120,8 @@ const I18N={
   knock:'The {x} train ahead is <b>+{d} min</b>. When it is, this train usually ends up <b>+{n} min</b> (late {l} of {s} times).',
   ahead:'Train ahead ({x}): +{d} min',aheadl:'learning what it means: {n} of {m} times so far',
   busalt:'Bus instead, around {t}',busnext:'Buses to {x}',busarr:'arr. {x} {t}',busstop:'stop {p}',
-  buserr:'Bus times unavailable',busnone:'No buses at this time.'},
+  buserr:'Bus times unavailable',busnone:'No buses at this time.',
+  picked:'You picked this train',backnext:'← Back to the next train',loading:'Loading the route…',rerr:'Route unavailable'},
  sv:{on_time:'I tid',delayed:'Försenat',cancelled:'Inställt',cant:'Når inte Trafikverket',none:'Inga tåg hittades',
   nothing:'Inga avgångar mellan {a} och {b}.',where:'Var är tåget?',mine:'Din station',dest:'Slutstation',
   allday:'avgångar hela dagen',timeline:'Tidslinje {x}',all:'Alla avgångar',next:'Nästa avgångar',nomore:'Inga fler tåg idag.',
@@ -140,7 +146,8 @@ const I18N={
   knock:'Tåget {x} före är <b>+{d} min</b>. Då brukar det här tåget bli <b>+{n} min</b> (sent {l} av {s} gånger).',
   ahead:'Tåget före ({x}): +{d} min',aheadl:'lär sig vad det betyder: {n} av {m} gånger hittills',
   busalt:'Buss i stället, runt {t}',busnext:'Bussar till {x}',busarr:'framme {x} {t}',busstop:'läge {p}',
-  buserr:'Busstider saknas',busnone:'Inga bussar den här tiden.'}};
+  buserr:'Busstider saknas',busnone:'Inga bussar den här tiden.',
+  picked:'Du valde det här tåget',backnext:'← Tillbaka till nästa tåg',loading:'Hämtar rutten…',rerr:'Rutten saknas'}};
 let LANG='en';
 const tx=(k,v={})=>(I18N[LANG][k]??I18N.en[k]??k).replace(/\{(\w+)\}/g,(m,n)=>v[n]??'');
 const L=k=>tx(k);
@@ -215,6 +222,26 @@ function reportCard(rep){
 }
 let SEL=null,LAST=null;
 function pick(k){SEL=k;render(LAST)}
+// A train tapped in "All departures" or on the timeline: shown at the top with its stops and arrival times,
+// per tab, until "Back to the next train" (or until it's no longer in today's list).
+const PICK={},ROUTES={};
+function choose(id){
+  const k=LAST.trips[SEL]?SEL:LAST.default,T=LAST.trips[k];
+  PICK[k]=T.focus&&T.focus.id===id?null:id;
+  render(LAST);window.scrollTo({top:0,behavior:'smooth'});
+}
+function unpick(){const k=LAST.trips[SEL]?SEL:LAST.default;PICK[k]=null;render(LAST)}
+function keyPick(ev,id){if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();choose(id)}}
+async function loadRoute(k,id){
+  const c=k+':'+id,now=Date.now();
+  if(ROUTES[c]&&(ROUTES[c].busy||now-ROUTES[c].at<60000))return;
+  ROUTES[c]={...(ROUTES[c]||{}),busy:true};
+  try{
+    const r=await fetch(`api/route?trip=${encodeURIComponent(k)}&train=${encodeURIComponent(id)}`);
+    ROUTES[c]={at:Date.now(),r:r.ok?await r.json():null,err:!r.ok};
+  }catch(x){ROUTES[c]={at:Date.now(),r:null,err:true}}
+  if(LAST)render(LAST);
+}
 const bikeTag=x=>x.no_bike?` <span class="nob" title="${esc(x.bike)}">🚲 ${esc(x.bike)}</span>`:'';
 function confLine(p){
   if(!p)return '';
@@ -229,11 +256,14 @@ function aheadLine(f){
   const k=f.knock_on,learn=k&&k.typical==null?` · ${tx('aheadl',{n:k.samples,m:k.needed})}`:'';
   return `<div class="ahead">🚆 ${tx('ahead',{x:esc(a.planned),d:a.delay})}${learn}</div>`;
 }
-const rowH=x=>`<div class="row"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}${bikeTag(x)}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
+const rowH=(x,sel)=>`<div class="row pk${sel===x.id?' sel':''}" role="button" tabindex="0" onclick="choose('${esc(x.id)}')" onkeydown="keyPick(event,'${esc(x.id)}')"><span class="t">${x.planned}</span><span class="d">${tx('to',{p:esc(x.product),x:esc(x.to)})}${x.track_changed?` <span class="trk">${tx('track',{x:esc(x.track)})}</span>`:''}${bikeTag(x)}</span><span class="pill ${x.likely_late?'delayed':x.status}">${x.likely_late?tx('likp',{n:x.prediction.delay}):x.status==='delayed'?tx('plus',{n:x.delay}):L(x.status)}</span></div>`;
 function render(d){
   LAST=d;LANG=I18N[d.lang]?d.lang:'en';document.documentElement.lang=LANG;
   const dayoff=d.mode==='dayoff',keys=Object.keys(d.trips);
-  const key=d.trips[SEL]?SEL:d.default,T=d.trips[key],f=T.focus,[s,e]=T.window.map(mins);
+  const key=d.trips[SEL]?SEL:d.default,T=d.trips[key],[s,e]=T.window.map(mins);
+  const picked=PICK[key]&&T.trains.find(x=>x.id===PICK[key]);
+  if(PICK[key]&&!picked)PICK[key]=null;
+  const f=picked||T.focus,isPick=!!(picked&&T.focus&&picked.id!==T.focus.id);
   let h=dayoff?`<div class="banner"><b>${esc(d.day_label)}</b> · ${tx('allday')}</div>`:'';
   h+=`<div class="tabs">${keys.map(k=>{const t=d.trips[k];return `<button class="${k===key?'on':''}" onclick="pick('${k}')">${esc(t.label)}<small>${esc(t.sub)}</small></button>`}).join('')}</div>`;
   const route=`<div class="route">${esc(T.from)} – ${esc(T.to)}</div>`;
@@ -264,19 +294,26 @@ function render(d){
     <div class="big">${big}</div>
     <div class="status">${txt}</div>${likely?confLine(p):''}
     <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}${bikeTag(f)}</div>${aheadLine(f)}
-    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${wxLine(T.weather)}${basis}</div>`;
+    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${isPick?'':wxLine(T.weather)}${basis}${isPick?`<button class="back" onclick="unpick()">${tx('backnext')}</button>`:''}</div>`;
     h+=busCard(T.bus)+alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
+    else if(isPick){
+      const c=ROUTES[key+':'+f.id];
+      if(c&&c.r)h+=routeCard(c.r,tint);
+      else h+=`<div class="card"><h2>${tx('where')}</h2><div class="loading">${c&&c.err?tx('rerr'):tx('loading')}</div></div>`;
+      if(!c||(!c.busy&&Date.now()-c.at>=60000))loadRoute(key,f.id);
+    }
     if(!dayoff){
       const pos=x=>(mins(x.planned)-s)/(e-s)*100, fp=pos(f);let lastL=-99;
       const dots=T.trains.map(x=>{const p=pos(x),me=x.id===f.id,show=me||(p-lastL>=12&&Math.abs(p-fp)>=12);if(show&&!me)lastL=p;
-        return `<div class="dot ${x.likely_late?'delayed':x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
+        return `<div class="dot ${x.likely_late?'delayed':x.status}${me?' now':''}" style="left:${p}%" title="${x.planned}" onclick="choose('${esc(x.id)}')">${show?`<span>${x.planned}</span>`:''}</div>`}).join('');
       h+=`<div class="card"><h2>${tx('timeline',{x:esc(T.label)})}</h2><div class="strip">${dots}</div><div class="ends"><span>${T.window[0]}</span><span>${T.window[1]}</span></div></div>`;
-      h+=`<div class="card"><h2>${tx('all')}</h2>${T.trains.map(rowH).join('')}</div>`;
+      h+=`<div class="card"><h2>${tx('all')}</h2>${T.trains.map(x=>rowH(x,f.id)).join('')}</div>`;
     }else{
       const gone=x=>x.departed||mins(x.planned)+x.delay<d.now_min-1;
       const up=T.trains.filter(x=>!gone(x)),past=T.trains.filter(gone),soon=up.slice(0,8),later=up.slice(8);
-      h+=`<div class="card"><h2>${tx('next')}</h2>${soon.length?soon.map(rowH).join(''):`<div class="meta">${tx('nomore')}</div>`}${later.length?`<details><summary>${tx('later',{n:later.length})}</summary>${later.map(rowH).join('')}</details>`:''}${past.length?`<details><summary>${tx('earlier',{n:past.length})}</summary>${past.map(rowH).join('')}</details>`:''}</div>`;
+      const rh=x=>rowH(x,f.id);
+      h+=`<div class="card"><h2>${tx('next')}</h2>${soon.length?soon.map(rh).join(''):`<div class="meta">${tx('nomore')}</div>`}${later.length?`<details${later.some(x=>x.id===f.id)?' open':''}><summary>${tx('later',{n:later.length})}</summary>${later.map(rh).join('')}</details>`:''}${past.length?`<details${past.some(x=>x.id===f.id)&&isPick?' open':''}><summary>${tx('earlier',{n:past.length})}</summary>${past.map(rh).join('')}</details>`:''}</div>`;
     }
   }
   h+=accCard(T.accuracy)+reportCard(T.report);

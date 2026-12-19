@@ -1582,17 +1582,17 @@ def usual_list(usual):
 
 
 def focus(trains, now, usual=""):
-    """The train to show. With several usual departures (e.g. "06:42,07:12"),
-    follow the first of them that hasn't left yet; after the last has left, keep showing it."""
+    """The train to show. With usual departures (e.g. "06:42,07:12"), follow the first of them that hasn't left yet;
+    once they have all left, move on to the next train in the window that hasn't left (missed yours, or going later).
+    After the last train of the window has left, keep showing it."""
     if not trains:
         return None
     cur = now.hour * 60 + now.minute
+
+    def upcoming(pool):
+        return next((x for x in pool if not x["departed"] and x["minutes"] + x["delay"] >= cur - 1), None)
     mine = [x for x in trains if x["planned"] in usual_list(usual)]
-    pool = mine or trains
-    for x in pool:
-        if not x["departed"] and x["minutes"] + x["delay"] >= cur - 1:
-            return x
-    return pool[-1]
+    return upcoming(mine) or upcoming(trains) or trains[-1]
 
 
 def history_view(key, usual=""):
@@ -1790,6 +1790,39 @@ def poll():
 
 
 INGRESS = os.environ.get("INGRESS_GATEWAY", "172.30.32.2")   # Home Assistant's ingress proxy
+ROUTE_CACHE = {}       # (trip, train, date) -> (fetched at, route) for trains picked on the page
+ROUTE_LOCK = threading.Lock()
+
+
+def picked_route(key, ident, now):
+    """The route with arrival times for any of today's trains in a trip (tapped on the page). Only trains the page
+    already lists can be asked for. Cached 60 s (10 min once the train has arrived), so tapping around costs
+    at most one Trafikverket call per train and minute. Returns None if the train isn't listed."""
+    tr = next((x for x in trips_for(now.date()) if x["key"] == key), None)
+    if not tr:
+        return None
+    with lock:
+        st = state["trips"].get(key) or {}
+        ids = {str(x["id"]) for x in st.get("trains") or []}
+        cur = st.get("route")
+    if ident not in ids:
+        return None
+    if cur and str(cur.get("id")) == ident:
+        return cur
+    k = (key, ident, now.date().isoformat())
+    with ROUTE_LOCK:
+        hit = ROUTE_CACHE.get(k)
+        ttl = 600 if hit and hit[1] and hit[1]["position"]["kind"] == "arrived" else 60
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+    r = route_for(ident, now.date(), tr)
+    with ROUTE_LOCK:
+        for old in [x for x in ROUTE_CACHE if x[2] != k[2]]:
+            del ROUTE_CACHE[old]
+        ROUTE_CACHE[k] = (time.time(), r)
+    return r
+
+
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
 
@@ -1823,7 +1856,17 @@ class H(BaseHTTPRequestHandler):
             self._send(500, json.dumps({"error": "internal error"}).encode(), "application/json")
 
     def _get(self):
-        if self.path.split("?")[0].endswith("/api/status"):
+        path, _, qs = self.path.partition("?")
+        if path.endswith("/api/route"):
+            q = urllib.parse.parse_qs(qs)
+            key, ident = (q.get("trip") or [""])[0], (q.get("train") or [""])[0]
+            if not re.fullmatch(r"[a-z_]{1,20}", key) or not re.fullmatch(r"\d{1,8}", ident):
+                return self._send(400, b'{"error": "bad request"}', "application/json")
+            r = picked_route(key, ident, datetime.now(TZ))
+            if r is None:
+                return self._send(404, b'{"error": "no such train today"}', "application/json")
+            return self._send(200, json.dumps(r).encode(), "application/json")
+        if path.endswith("/api/status"):
             now = datetime.now(TZ)
             off, label = day_off(now.date())
             with lock:
