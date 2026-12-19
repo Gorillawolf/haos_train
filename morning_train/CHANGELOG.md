@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.3
+- **Calmer pushes.** The app now decides when something is worth a notification and publishes it as `alert_id`, `alert_kind`, `alert_title`, `alert_message` and `alert_train` (they change only when a push is due). For your usual trains: cancelled, track change and a new disruption come at once (once each); "late" comes when it reaches your threshold and then only when it is **5 min worse** than the last push (setting *alert_step_minutes*), never for small ups and downs; an estimate must hold for **two polls in a row** first and uses the low end of its usual range; at most one delay push every 5 minutes; "on time again" only once, after a push. Nothing is resent after a restart. The example automation (`examples/train_delay_notification.yaml`) is now a few lines that just send the alert — **replace your old one with it**.
+- **Fairer accuracy.** The first estimate a train got is scored now (before, it was overwritten until 2 stops away, which flattered it). The page shows accuracy per distance (before it started, 5+ stops, 3–4 stops, 2 stops; app and Trafikverket side by side) and how often a "likely late" push was right (the train really left late). New sensor attributes `push_accuracy` and `pushes_scored`. Old trips count as "2 stops away".
+- **Catch-up.** Until a train has enough history of its own, the per-stop fallback can now also learn that trains catch up (negative growth per stop), instead of always assuming delays grow.
+
 ## 1.9.2
 - Once your usual departure has left, the page and sensor move on to the next train in the window (e.g. the 07:38 after your 07:09) instead of staying on the train that already left. When the last train of the window has left, that one stays shown.
 - **Tap any train** in *All departures* (or a dot on the timeline) to see it at the top with its stops and arrival times on *Where is the train?*, e.g. an earlier train you took. *Back to the next train* returns. Works with the keyboard too. The route is fetched only for trains the page lists, and cached for a minute (ten once the train has arrived).

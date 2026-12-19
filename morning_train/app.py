@@ -39,6 +39,13 @@ STR = {
            "wx_rain": "Heavy rain", "all_trains": "All trains",
            "usually": "usually {a}–{b} min", "right": "right {n} times out of 10",
            "basis_knock": "The {x} ahead is +{d} min; then this train is usually +{n} min",
+           "a_cancel": "❌ {t} is cancelled", "a_cancel_m": "The {t} from {f} to {x} is cancelled.",
+           "a_next": "Next train {t}.", "a_bus": "Bus {b}.", "a_delay": "⚠️ {t} delayed {n} min",
+           "a_delay_m": "Expected from {f} at {e}.", "a_pred": "🔮 {t} likely ~{n} min late",
+           "a_pred_m": "Trafikverket still says {v}. Likely departure ~{e}.", "a_ontime": "on time",
+           "a_ok": "✅ {t} on time again", "a_ok_m": "Departs {f} at {e}.", "a_track": "🔀 {t} leaves from track {x}",
+           "a_track_m": "Track changed{w}.", "a_was": ", was track {x}", "a_dis": "🚧 Disruption: {x}",
+           "a_dis_m": "May affect your {t}.",
            "months": "January February March April May June July August September October November December"},
     "sv": {"morning": "Morgon", "evening": "Kväll", "to": "mot {x}", "to_tab": "Mot {x}", "all_day": "hela dagen",
            "not_started": "Har inte avgått än", "before": "Längre upp längs linjen, nära {x}",
@@ -50,6 +57,13 @@ STR = {
            "wx_rain": "Kraftigt regn", "all_trains": "Alla tåg",
            "usually": "oftast {a}–{b} min", "right": "rätt {n} av 10 gånger",
            "basis_knock": "Tåget {x} före är +{d} min; då brukar det här bli +{n} min",
+           "a_cancel": "❌ {t} är inställt", "a_cancel_m": "Tåget {t} från {f} mot {x} är inställt.",
+           "a_next": "Nästa tåg {t}.", "a_bus": "Buss {b}.", "a_delay": "⚠️ {t} försenat {n} min",
+           "a_delay_m": "Beräknad avgång från {f} {e}.", "a_pred": "🔮 {t} troligen ~{n} min sen",
+           "a_pred_m": "Trafikverket säger fortfarande {v}. Troligen avgång ~{e}.", "a_ontime": "i tid",
+           "a_ok": "✅ {t} går i tid igen", "a_ok_m": "Avgång från {f} {e}.", "a_track": "🔀 {t} går från spår {x}",
+           "a_track_m": "Spårändrat{w}.", "a_was": ", var spår {x}", "a_dis": "🚧 Trafikstörning: {x}",
+           "a_dis_m": "Kan påverka ditt tåg {t}.",
            "months": "januari februari mars april maj juni juli augusti september oktober november december"},
 }
 DAY_SV = {"New Year’s Day": "Nyårsdagen", "Epiphany": "Trettondedag jul", "Good Friday": "Långfredagen",
@@ -416,10 +430,12 @@ def predict(key, ident, station, obs, n, recs=None, flags=()):
         if rr:
             rates.append(sum(rr) / len(rr))
     if len(rates) >= MIN_SAMPLES:
-        g, method, cnt = min(3.0, max(0.0, median(rates))), "per_stop", len(rates)
+        # growth per stop, also negative: trains that usually catch up are predicted to catch up
+        g, method, cnt = min(3.0, max(-1.0, median(rates))), "per_stop", len(rates)
     else:
         g, method, cnt = GROWTH_DEFAULT, "default", 0
-    return {"delay": round(base + g * n), "method": method, "samples": cnt, "range": None, "per_stop": round(g, 1)}
+    return {"delay": max(0, round(base + g * n)), "method": method, "samples": cnt, "range": None,
+            "per_stop": round(g, 1)}
 
 
 def route_for(ident, day, tr):
@@ -825,7 +841,12 @@ def confidence(key, method, today):
     """How often estimates were right (within 2 minutes) over the last 30 days: for this kind of estimate if there
     are 5 or more, otherwise for all of them."""
     cut = (today - timedelta(days=ACC_DAYS)).isoformat()
-    rows = [v for v in read_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    rows = []
+    for v in read_hist().get("_accuracy", {}).get(key, {}).values():
+        if v["date"] < cut:
+            continue
+        hz = v.get("h") or {}
+        rows += [{**e, "final": v["final"]} for e in hz.values()] if hz else [v]
     same = [r for r in rows if r.get("method") == method]
     use, scope = (same, "method") if len(same) >= 5 else (rows, "all") if len(rows) >= 5 else (None, None)
     if not use:
@@ -1302,15 +1323,30 @@ def mark_tracks(day, trains):
 ACC_DAYS = 30
 
 
+HORIZONS = ("early", "far", "mid", "near")    # before it starts, 5+ stops away, 3-4 stops, 2 stops
+
+
+def horizon(p):
+    if p["method"] in ("outlook", "knock_on") or p.get("stops_left") is None:
+        return "early"
+    s = p["stops_left"]
+    return "far" if s >= 5 else "mid" if s >= 3 else "near"
+
+
 def note_prediction(key, day, x, p):
-    """Remember the latest early estimate (2+ stops away) for a train, next to what Trafikverket said then."""
+    """Remember a train's estimates next to what Trafikverket said at the same moment: the FIRST estimate made in
+    each distance band (before it starts, 5+, 3-4 and 2 stops away), so an early guess that later changed is still
+    scored, plus the latest one 2+ stops away (pred/tv, as before)."""
     k = f"{day.isoformat()}:{x['id']}"
-    new = {"date": day.isoformat(), "id": str(x["id"]), "pred": p["delay"], "tv": x["delay"],
-           "method": p["method"], "stops": p["stops_left"]}
     with HIST_LOCK:
         h = load_hist()
         g = h.setdefault("_pending", {}).setdefault(key, {})
-        if g.get(k) == new:
+        old = g.get(k) or {}
+        hz = dict(old.get("h") or {})
+        hz.setdefault(horizon(p), {"pred": p["delay"], "tv": x["delay"], "method": p["method"]})
+        new = {"date": day.isoformat(), "id": str(x["id"]), "pred": p["delay"], "tv": x["delay"],
+               "method": p["method"], "stops": p["stops_left"], "h": hz}
+        if old == new:
             return
         g[k] = new
         cut = (day - timedelta(days=2)).isoformat()
@@ -1339,18 +1375,189 @@ def settle_predictions(key, day, trains):
         save_hist(h)
 
 
+def _first(r):
+    """A trip's earliest estimate (the first one made, in the earliest distance band it had)."""
+    hz = r.get("h") or {}
+    b = next((b for b in HORIZONS if b in hz), None)
+    return (b, hz[b]) if b else ("near", r)
+
+
 def accuracy(key, today):
-    """How often the early estimate, and Trafikverket's own estimate at the same moment, were within 2 minutes."""
+    """How often the app's estimate, and Trafikverket's own estimate at the same moment, were within 2 minutes of
+    how late the train really left. The headline uses each trip's FIRST estimate (not one that was refined as the
+    train came closer); `horizons` splits it by distance; `push` is how often a "likely late" push was right."""
     cut = (today - timedelta(days=ACC_DAYS)).isoformat()
-    rows = [v for v in read_hist().get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    hist = read_hist()
+    rows = [v for v in hist.get("_accuracy", {}).get(key, {}).values() if v["date"] >= cut]
+    pushes = [v for v in hist.get("_push_score", {}).get(key, {}).values() if v["date"] >= cut]
+    push = {"sent": len(pushes), "right": sum(v["final"] >= THRESH for v in pushes),
+            "close": sum(abs(v["final"] - v["minutes"]) <= 2 for v in pushes)}
+    push["percent"] = round(100 * push["right"] / len(pushes)) if pushes else None
     if not rows:
-        return {"trips": 0, "days": ACC_DAYS}
-    n = len(rows)
-    err = lambda f: [abs(r[f] - r["final"]) for r in rows]
-    return {"trips": n, "days": ACC_DAYS,
-            "app_within_2": round(100 * sum(e <= 2 for e in err("pred")) / n),
-            "tv_within_2": round(100 * sum(e <= 2 for e in err("tv")) / n),
-            "app_avg_error": round(sum(err("pred")) / n, 1), "tv_avg_error": round(sum(err("tv")) / n, 1)}
+        return {"trips": 0, "days": ACC_DAYS, "horizons": [], "push": push}
+
+    def score(pairs):
+        n = len(pairs)
+        app = [abs(e["pred"] - fin) for e, fin in pairs]
+        tv = [abs(e["tv"] - fin) for e, fin in pairs]
+        return {"trips": n, "app_within_2": round(100 * sum(x <= 2 for x in app) / n),
+                "tv_within_2": round(100 * sum(x <= 2 for x in tv) / n),
+                "app_avg_error": round(sum(app) / n, 1), "tv_avg_error": round(sum(tv) / n, 1)}
+    head = score([(_first(r)[1], r["final"]) for r in rows])
+    bands = []
+    for b in HORIZONS:
+        pairs = [((r.get("h") or {})[b], r["final"]) for r in rows if b in (r.get("h") or {})]
+        if not pairs and b == "near":     # trips saved before 1.9.3 only know their 2-stops-away estimate
+            pairs = [(r, r["final"]) for r in rows if not r.get("h")]
+        if pairs:
+            bands.append({"horizon": b, **score(pairs)})
+    return {**head, "days": ACC_DAYS, "horizons": bands, "push": push}
+
+
+# ---------------------------------------------------------------- alerts (what's worth a push)
+
+ALERT_STEP = int(O.get("alert_step_minutes", 5) or 5)   # push again only when it gets this much worse
+ALERT_GAP = 300                                          # at most one delay push per trip every 5 minutes
+ALERT_HOLD = 2                                           # an estimate must hold for 2 polls before it's pushed
+
+
+def _alert_clock():
+    return time.time()
+
+
+def _alert_text(kind, tr, x, n, trains, extra):
+    t, frm = x["planned"], tr["from"]
+    if kind == "cancelled":
+        nxt = next((y for y in trains if y["minutes"] > x["minutes"] and y["status"] != "cancelled"
+                    and not y["departed"]), None)
+        tail = " ".join(([T("a_next", t=nxt["expected"])] if nxt else []) +
+                        ([T("a_bus", b=extra["bus"])] if extra.get("bus") else []))
+        return T("a_cancel", t=t), (T("a_cancel_m", t=t, f=frm, x=x["to"]) + " " + tail).strip()
+    if kind == "delayed":
+        return T("a_delay", t=t, n=n), T("a_delay_m", f=frm, e=x["expected"])
+    if kind == "predicted":
+        p = x.get("prediction") or {}
+        basis = extra.get("basis") or ""
+        conf = confidence_text(p)
+        v = T("a_ontime") if x["delay"] < 1 else f"+{x['delay']} min"
+        e = (datetime.combine(date.today(), hm(t)) + timedelta(minutes=n)).strftime("%H:%M")
+        return T("a_pred", t=t, n=n), " ".join(b for b in (basis + (f" ({conf})" if conf else "") + "." if basis else "",
+                                                          T("a_pred_m", v=v, e=e)) if b)
+    if kind == "recovered":
+        return T("a_ok", t=t), T("a_ok_m", f=frm, e=x["expected"])
+    if kind == "track":
+        was = T("a_was", x=x["previous_track"]) if x.get("previous_track") else ""
+        return T("a_track", t=t, x=x["track"]), T("a_track_m", w=was)
+    return T("a_dis", x=extra["header"]), extra.get("description") or T("a_dis_m", t=t)
+
+
+def alert_step(tr, trains, f, now, dis=(), bus=None, basis=None):
+    """Decide whether anything happened that is worth a push, and remember it (survives restarts).
+
+    Per train you travel on (your usual departures, or the shown train when none are set):
+      - cancelled, a track change and a new disruption: pushed at once, once each
+      - late: Trafikverket's delay, or the app's estimate using the low end of its usual range (it moves less);
+        the first push when it reaches your threshold, then only when it is ALERT_STEP min worse than the last
+        push, never for small ups and downs; an estimate must hold for ALERT_HOLD polls in a row first, and delay
+        pushes are at most one per ALERT_GAP seconds
+      - "on time again": once, only after a push, when it has been under the threshold for ALERT_HOLD polls
+    At most one push per poll (the most important); the rest follow on the next polls.
+    Returns the current alert {id, kind, train, title, message, time} (the newest one sent today) or None."""
+    day = now.date().isoformat()
+    picks = usual_list(tr["usual"])
+    mine = [x for x in trains if (x["planned"] in picks if picks else (f is not None and x["id"] == f["id"]))]
+    with HIST_LOCK:
+        h = load_hist()
+        st = h.setdefault("_alerts", {}).get(tr["key"])
+        if not st or st.get("date") != day:
+            st = {"date": day, "trains": {}, "seq": 0, "last": None, "last_delay_push": 0, "dis": []}
+        before = json.dumps(st, sort_keys=True)
+        cands = []                        # (priority, kind, train, minutes, extra)
+        for x in mine:
+            if x["departed"] and x["status"] != "cancelled":
+                continue
+            s = st["trains"].setdefault(str(x["id"]), {"level": 0, "seen": [], "ok": 0, "cancel": False,
+                                                       "tracks": [], "recovered": False})
+            if x["status"] == "cancelled":
+                if not s["cancel"]:
+                    cands.append((0, "cancelled", x, 0, {"bus": bus}))
+                continue
+            if x.get("track_changed") and x.get("track") and x["track"] not in s["tracks"]:
+                cands.append((2, "track", x, 0, {}))
+            p = x.get("prediction") if x.get("likely_late") else None
+            est = None
+            if p:
+                low = p["range"][0] if p.get("range") else p["delay"]
+                est = max(THRESH, min(p["delay"], low))
+            confirmed = x["delay"] if x["delay"] >= THRESH else None
+            m = max(confirmed or 0, est or 0)
+            s["seen"] = (s["seen"] + [m])[-ALERT_HOLD:]
+            if m >= THRESH:
+                s["ok"] = 0
+                held = len(s["seen"]) >= ALERT_HOLD and min(s["seen"]) >= THRESH
+                kind = "delayed" if confirmed else "predicted"
+                # the level to push is what has held (the smaller of the last polls), unless Trafikverket says so
+                lvl = m if confirmed else min(s["seen"])
+                due = _alert_clock() - st["last_delay_push"] >= ALERT_GAP
+                if s["level"] == 0 and (confirmed or held):
+                    cands.append((1, kind, x, lvl, {"basis": basis if x is f else None}))
+                elif s["level"] and lvl >= s["level"] + ALERT_STEP and (confirmed or held) and due:
+                    cands.append((1, kind, x, lvl, {"basis": basis if x is f else None}))
+            elif s["level"]:
+                s["ok"] += 1
+                if s["ok"] >= ALERT_HOLD and not s["recovered"]:
+                    cands.append((3, "recovered", x, 0, {}))
+        if f is not None and dis:
+            d = dis[0]
+            if d["header"] not in st["dis"] and any(x is f or x["id"] == f["id"] for x in mine):
+                cands.append((4, "disruption", f, 0, {"header": d["header"], "description": d.get("description")}))
+        if cands:
+            _, kind, x, n, extra = sorted(cands, key=lambda c: c[0])[0]
+            s = st["trains"].get(str(x["id"]))
+            if kind == "cancelled":
+                s["cancel"] = True
+            elif kind == "track":
+                s["tracks"].append(x["track"])
+            elif kind in ("delayed", "predicted"):
+                s["level"], s["recovered"] = n, False
+                st["last_delay_push"] = _alert_clock()
+                if kind == "predicted":
+                    ps = h.setdefault("_push_pending", {}).setdefault(tr["key"], {})
+                    ps.setdefault(f"{day}:{x['id']}", {"date": day, "id": str(x["id"]), "minutes": n})
+            elif kind == "recovered":
+                s["level"], s["recovered"], s["ok"] = 0, True, 0
+            elif kind == "disruption":
+                st["dis"].append(extra["header"])
+            title, msg = _alert_text(kind, tr, x, n, trains, extra)
+            st["seq"] += 1
+            st["last"] = {"id": f"{day}:{tr['key']}:{st['seq']}", "kind": kind, "train": x["planned"],
+                          "minutes": n or None, "title": title, "message": msg, "time": now.strftime("%H:%M")}
+        if json.dumps(st, sort_keys=True) != before:
+            h["_alerts"][tr["key"]] = st
+            save_hist(h)
+        return st["last"]
+
+
+def settle_pushes(key, day, trains):
+    """Score "likely late" pushes once the train has left: was it really late (and about that late)?"""
+    pend = read_hist().get("_push_pending", {}).get(key, {})
+    done = [x for x in trains if x["departed"] and x["status"] != "cancelled" and f"{day.isoformat()}:{x['id']}" in pend]
+    if not done:
+        return
+    with HIST_LOCK:
+        h = load_hist()
+        pend = h.setdefault("_push_pending", {}).setdefault(key, {})
+        sc = h.setdefault("_push_score", {}).setdefault(key, {})
+        for x in done:
+            v = pend.pop(f"{day.isoformat()}:{x['id']}", None)
+            if v:
+                sc[f"{day.isoformat()}:{x['id']}"] = {**v, "final": x["delay"]}
+        cut = (day - timedelta(days=2)).isoformat()
+        for k in [k for k, v in pend.items() if v["date"] < cut]:
+            del pend[k]
+        for k in sorted(sc)[:-500]:
+            del sc[k]
+        save_hist(h)
 
 
 # ---------------------------------------------------------------- MQTT (optional)
@@ -1627,11 +1834,7 @@ def sensor_attributes(tr, f):
         "likely_late": bool(f and f.get("likely_late")),
         "predicted_delay_minutes": (p or {}).get("delay"),
         "predicted_expected": (p or {}).get("expected"),
-        "prediction_basis": p and (T("basis_outlook", c=T("wx_" + p["condition"]), d=p["delay"], n=p["samples"])
-                                   if p["method"] == "outlook" else
-                                   T("basis_knock", x=p["ahead"], d=p["ahead_delay"], n=p["delay"])
-                                   if p["method"] == "knock_on" else
-                                   T("basis", d=p["observed"], x=p["station"], n=p["stops_left"])),
+        "prediction_basis": sensor_basis(f),
         "prediction_range": p and p.get("range") and f'{p["range"][0]}–{p["range"][1]}',
         "prediction_confidence_percent": p and (p.get("confidence") or {}).get("percent"),
         "prediction_confidence": confidence_text(p),
@@ -1641,6 +1844,10 @@ def sensor_attributes(tr, f):
         "no_bike_usual": nob,
         "prediction_method": (p or {}).get("method"),
         "prediction_accuracy": acc.get("app_within_2"), "prediction_accuracy_trips": acc.get("trips", 0),
+        "push_accuracy": (acc.get("push") or {}).get("percent"), "pushes_scored": (acc.get("push") or {}).get("sent", 0),
+        "alert_id": (st.get("alert") or {}).get("id"), "alert_kind": (st.get("alert") or {}).get("kind"),
+        "alert_title": (st.get("alert") or {}).get("title"), "alert_message": (st.get("alert") or {}).get("message"),
+        "alert_train": (st.get("alert") or {}).get("train"),
         "disruption": dis[0]["header"] if dis else None, "disruptions": dis,
         "nearby_disruptions": [d["header"] for d in (st.get("nearby") or [])] if f else [],
         "weather": wx and {k: wx.get(k) for k in ("time", "temp", "wind", "gust", "precip")},
@@ -1654,6 +1861,17 @@ def sensor_attributes(tr, f):
         "punctuality_avg_delay": mon and mon["all"]["avg_delay"],
         "punctuality_cancelled": mon and mon["all"]["cancelled"],
         "punctuality_trips": mon and mon["all"]["trips"]}
+
+
+def sensor_basis(f):
+    p = f and f.get("prediction")
+    if not p:
+        return None
+    if p["method"] == "outlook":
+        return T("basis_outlook", c=T("wx_" + p["condition"]), d=p["delay"], n=p["samples"])
+    if p["method"] == "knock_on":
+        return T("basis_knock", x=p["ahead"], d=p["ahead_delay"], n=p["delay"])
+    return T("basis", d=p["observed"], x=p["station"], n=p["stops_left"])
 
 
 def publish(tr, f, running=True):
@@ -1756,9 +1974,17 @@ def refresh(now):
                 bc = None
             if trains:
                 record(now.date(), tr["key"], trains)
+            al = s.get("alert")
+            try:
+                settle_pushes(tr["key"], now.date(), trains)
+                nb = next((b for b in ((bc or {}).get("list") or []) if not b["cancelled"] and not b.get("gone")), None)
+                al = alert_step(tr, trains, f, now, dis, bus=nb and f'{nb["line"]} {nb["expected"]}',
+                                basis=sensor_basis(f))
+            except Exception as e:
+                print(tr["key"], "alerts failed:", e)
             with lock:
                 s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx, bus=bc,
-                         accuracy=accuracy(tr["key"], now.date()),
+                         accuracy=accuracy(tr["key"], now.date()), alert=al,
                          report=monthly_report(tr["key"], tr["usual"], now.date()))
             publish(tr, f)
         except Exception as e:
