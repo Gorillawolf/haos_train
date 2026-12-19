@@ -48,7 +48,7 @@ Station names must match Trafikverket's names exactly (for example `Uppsala C`, 
 | `sensor.to_uppsala_train` | Weekends and public holidays |
 | `sensor.to_gavle_train` | Weekends and public holidays |
 
-State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Sensors for trips that don't run today (weekday trips at weekends and the other way round) are *unavailable*. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`, `nearby_disruptions`, `weather`, `weather_conditions`, `weather_extra_minutes`, and this month's `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips`, `punctuality_month`.
+State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Sensors for trips that don't run today (weekday trips at weekends and the other way round) are *unavailable*. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, `push_accuracy`, `pushes_scored`, the push to send: `alert_id`, `alert_kind`, `alert_title`, `alert_message`, `alert_train` (they change only when a push is due, see below), and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`, `nearby_disruptions`, `weather`, `weather_conditions`, `weather_extra_minutes`, and this month's `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips`, `punctuality_month`.
 
 ## Early delay prediction
 
@@ -76,7 +76,9 @@ The sensor state still follows Trafikverket, so existing automations keep workin
 
 **Track changes.** If your train's track changes after it was first announced, the main card highlights the new track and the sensor sets `track_changed`.
 
-**Accuracy.** The *Prediction accuracy* card compares the app's estimate made 2+ stops away, and Trafikverket's estimate at the same moment, with the real departure over the last 30 days.
+**Accuracy.** The *Prediction accuracy* card compares each trip's first estimate, and Trafikverket's estimate at the same moment, with the real departure over the last 30 days, split by distance (before the train started, 5+, 3–4 and 2 stops away). It also shows how often a "likely late" push was right.
+
+**Pushes.** The app decides when something is worth a notification and changes `alert_id` only then: cancellations, track changes and new disruptions at once (once each); "late" when it reaches your threshold and then only when it is `alert_step_minutes` (5) worse than the last push; an estimate must hold for two polls in a row; at most one delay push per 5 minutes; "on time again" once. Use `examples/train_delay_notification.yaml`, which simply sends `alert_title` and `alert_message` when `alert_id` changes.
 
 ## MQTT entities
 
