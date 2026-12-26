@@ -1,7 +1,8 @@
 # Changelog
 
 ## 1.10.2
-- Housekeeping: `app.py` is split into nine smaller files and repeated code is gone. Nothing changes on the page, in the sensors or in the alerts, except that *Other ways to get there* now explains a refused Trafiklab key instead of saying *HTTPError*.
+- Usual departures match the nearest train within **4 minutes**, earlier or later (3 in 1.10.1), so the times don't have to be exact.
+- Housekeeping: `app.py` is split into nine smaller files and repeated code is gone. Nothing else changes on the page, in the sensors or in the alerts, except that *Other ways to get there* now explains a refused Trafiklab key instead of saying *HTTPError*.
 - The README is a short introduction; settings, attributes and troubleshooting are in the documentation tab.
 
 ## 1.10.1

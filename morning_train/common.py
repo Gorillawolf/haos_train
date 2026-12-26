@@ -233,7 +233,7 @@ def usual_list(usual):
     return out
 
 
-USUAL_SLACK = 3      # minutes a usual departure may differ from the timetable (which shifts a little now and then)
+USUAL_SLACK = 4      # minutes a usual departure may differ from the timetable (which shifts a little now and then)
 
 
 def usual_match(usual, planned, exact_first=True):

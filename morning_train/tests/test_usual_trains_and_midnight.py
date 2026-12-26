@@ -14,7 +14,9 @@ def test_usual_match(make_app):
     planned = ["06:38", "07:09", "07:38", "07:41"]
     assert app.usual_match("06:38,07:39", planned) == {"06:38", "07:38"}      # exact, and the nearest
     assert app.usual_match("07:41", planned) == {"07:41"}                       # exact wins over near
-    assert app.usual_match("07:13", planned) == set()                           # 4 minutes is another train
+    assert app.usual_match("07:13", planned) == {"07:09"}                       # 4 minutes later or earlier still counts
+    assert app.usual_match("07:05", planned) == {"07:09"}
+    assert app.usual_match("07:14", planned) == app.usual_match("07:04", planned) == set()      # 5 is another train
     assert app.usual_match("07:39", ["07:38", "07:39"], exact_first=False) == {"07:38", "07:39"}
     assert app.usual_match("nonsense", planned) == set()
 

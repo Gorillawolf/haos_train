@@ -16,7 +16,7 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `from_station` | Storvreta | Station you leave from |
 | `to_station` | Uppsala C | Morning destination |
 | `window_start` / `window_end` | 06:30 / 08:00 | Morning time window |
-| `usual_departure` | | Your train(s), e.g. `06:42,07:12`. The app follows the first that hasn't left yet. A train within 3 minutes of the time counts, so small timetable changes don't matter |
+| `usual_departure` | | Your train(s), e.g. `06:42,07:12`. The app follows the first that hasn't left yet. The time doesn't have to be exact: the nearest train within 4 minutes, earlier or later, counts |
 | `evening_to_station` | Gävle C | Evening destination |
 | `evening_start` / `evening_end` | 16:00 / 21:00 | Evening time window |
 | `evening_usual_departure` | | Your evening train(s) |
