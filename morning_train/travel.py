@@ -227,6 +227,17 @@ def cancelled_train(tr, f, trains, now):
     return None
 
 
+def bus_error(e):
+    """What went wrong with the bus times, in words that help."""
+    if isinstance(e, TrafikverketError):
+        return str(e)
+    if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+        return "Trafiklab didn't accept the key, check trafiklab_key"
+    if isinstance(e, urllib.error.HTTPError) and e.code == 429:
+        return "Trafiklab's call limit for the key is reached"
+    return f"{type(e).__name__}: {e}"
+
+
 def bus_card(tr, f, now, trains=None):
     """What the trip shows about buses: around a cancelled train (both before and after it), and on the weekend tab
     to the city the next buses. None when buses aren't relevant (or no Trafiklab key)."""
@@ -259,11 +270,7 @@ def bus_card(tr, f, now, trains=None):
             print("Trafiklab working again")
         _bus["error"] = None
     except Exception as e:
-        msg = str(e) if isinstance(e, TrafikverketError) else type(e).__name__ + ": " + str(e)
-        if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
-            msg = "Trafiklab didn't accept the key, check trafiklab_key"
-        elif isinstance(e, urllib.error.HTTPError) and e.code == 429:
-            msg = "Trafiklab's call limit for the key is reached"
+        msg = bus_error(e)
         if msg != _bus["error"]:
             print(tr["key"], "bus times failed:", msg)
         _bus["error"] = msg
@@ -336,7 +343,7 @@ def travel_options(tr, f, trains, now, with_buses=True):
                               "reachable": leave >= now - timedelta(minutes=1), "no_bike": False, "likely": None,
                               "mine": False, "trip": b["trip"], "_dep": depart, "_arr": _near(depart, b["arrives"])})
         except Exception as e:
-            bus_err = str(e) if isinstance(e, TrafikverketError) else type(e).__name__
+            bus_err = bus_error(e)
     items.sort(key=lambda o: (o["cancelled"] or not o["reachable"], o["_arr"] is None, o["_arr"] or o["_dep"], o["_dep"]))
     items = [_public(o) for o in items]
     best = next((o for o in items if not o["cancelled"] and o["reachable"] and o["arrive"] and not o["mine"]), None)

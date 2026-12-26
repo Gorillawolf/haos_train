@@ -371,19 +371,19 @@ function render(d){
     const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
       :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
     let basis='';
+    const rng=p&&p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
+    const still=likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:'';
     if(p&&!f.departed&&p.method==='knock_on'){
-      basis=`<div class="basis">${tx('knock',{x:esc(p.ahead),d:p.ahead_delay,n:p.delay,l:p.late,s:p.samples})}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+      basis=`<div class="basis">${tx('knock',{x:esc(p.ahead),d:p.ahead_delay,n:p.delay,l:p.late,s:p.samples})}${still}</div>`;
     }else if(p&&!f.departed&&p.method==='outlook'){
-      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
-      basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+      basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${still}</div>`;
     }else if(p&&!f.departed){
       const at=p.observed>=1?tx('latex',{n:p.observed,x:esc(p.station)}):tx('ontimex',{x:esc(p.station)});
       const n=p.samples,stn=esc(p.station);
       const how={same_train:tx('same_train',{v:p.delay>=1?'+'+p.delay+' min':tx('ontime'),x:stn,n}),
         station:tx('station',{n,x:stn}),weather:tx('wxstation',{n,x:stn,c:cname(p.condition||'')}),per_stop:tx('per_stop',{r:p.per_stop,n}),default:tx('default',{r:p.per_stop})}[p.method]||'';
-      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
       basis=`<div class="basis">${tx('last')} ${at}, ${tx('away',{n:p.stops_left,s:stops(p.stops_left)})}`+
-        `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+        `${how||rng?`<br>${how}${rng}`:''}${still}</div>`;
     }
     const trk=f.track?(f.track_changed?` · <span class="trk">${tx('moved')}: ${tx('track',{x:esc(f.track)})}</span>${f.previous_track?` (${tx('was',{x:esc(f.previous_track)})})`:''}`:` · ${tx('track',{x:esc(f.track)})}`):'';
     h+=`<div class="card hero" style="--tint:var(${tint})">${route}

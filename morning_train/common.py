@@ -181,6 +181,11 @@ def get_json(url):
         return json.load(r)
 
 
+def to_min(s):
+    """"07:12" -> minutes after midnight."""
+    return int(s[:2]) * 60 + int(s[3:5])
+
+
 def _hm_dt(day, s):
     return datetime.combine(day, hm(s), TZ) if s else None
 
@@ -196,14 +201,20 @@ def _public(d):
     return {k: v for k, v in d.items() if not k.startswith("_")}
 
 
-def _core(method, path, body=None):
+def supervisor(path, method="GET", body=None):
+    """Call Home Assistant's Supervisor and return its JSON answer, or None when not running under Home Assistant."""
     tok = os.environ.get("SUPERVISOR_TOKEN")
     if not tok:
-        return
-    req = urllib.request.Request(f"http://supervisor/core/api/{path}", method=method,
+        return None
+    req = urllib.request.Request(f"http://supervisor/{path}", method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=10)
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def _core(method, path, body=None):
+    return supervisor(f"core/api/{path}", method, body)
 
 
 def _num(v):
@@ -228,14 +239,12 @@ USUAL_SLACK = 3      # minutes a usual departure may differ from the timetable (
 def usual_match(usual, planned, exact_first=True):
     """The departures in `planned` ("HH:MM") that are your usual ones: the exact time, or else the nearest within
     USUAL_SLACK minutes. exact_first=False takes every one within the slack (a month can hold both 07:38 and 07:39)."""
-    def mins(s):
-        return int(s[:2]) * 60 + int(s[3:5])
     planned, out = {p for p in planned if re.fullmatch(r"\d\d:\d\d", p)}, set()
     for u in usual_list(usual):
         if u in planned and exact_first:
             out.add(u)
         elif re.fullmatch(r"\d\d:\d\d", u):
-            near = sorted((abs(mins(p) - mins(u)), p) for p in planned if abs(mins(p) - mins(u)) <= USUAL_SLACK)
+            near = sorted((abs(to_min(p) - to_min(u)), p) for p in planned if abs(to_min(p) - to_min(u)) <= USUAL_SLACK)
             out.update(p for _, p in (near[:1] if exact_first else near))
     return out
 

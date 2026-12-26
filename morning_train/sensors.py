@@ -4,9 +4,8 @@ import os
 import socket
 import ssl
 import struct
-import urllib.request
 
-from common import O, T, _core, opt, state, usual_list, usual_match
+from common import O, T, _core, opt, state, supervisor, usual_list, usual_match
 from predict import confidence_text
 
 MQTT_ON = O.get("mqtt", False) is True
@@ -43,12 +42,10 @@ def mqtt_broker():
     if host:
         return {"host": host, "port": int(O.get("mqtt_port") or 1883), "username": opt("mqtt_username"),
                 "password": opt("mqtt_password"), "ssl": False}
-    tok = os.environ.get("SUPERVISOR_TOKEN")
-    if not tok:
+    answer = supervisor("services/mqtt")
+    if answer is None:
         return None
-    req = urllib.request.Request("http://supervisor/services/mqtt", headers={"Authorization": f"Bearer {tok}"})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        d = json.load(r).get("data") or {}
+    d = answer.get("data") or {}
     return {"host": d["host"], "port": int(d.get("port") or 1883), "username": d.get("username") or "",
             "password": d.get("password") or "", "ssl": bool(d.get("ssl"))}
 
@@ -118,6 +115,7 @@ def sensor_attributes(tr, f):
     wx = f and st.get("weather")
     mon = (st.get("report") or [None])[0]
     bl = ((st.get("bus") or {}).get("list") or []) if f else []
+    al = st.get("alert") or {}
     picks = usual_match(tr["usual"], [x["planned"] for x in st.get("trains") or []])
     nob = sorted(x["planned"] for x in st.get("trains") or []
                  if x.get("no_bike") and not x["departed"] and (x["planned"] in picks if tr["usual"] else x is f))
@@ -142,9 +140,7 @@ def sensor_attributes(tr, f):
         "prediction_method": (p or {}).get("method"),
         "prediction_accuracy": acc.get("app_within_2"), "prediction_accuracy_trips": acc.get("trips", 0),
         "push_accuracy": (acc.get("push") or {}).get("percent"), "pushes_scored": (acc.get("push") or {}).get("sent", 0),
-        "alert_id": (st.get("alert") or {}).get("id"), "alert_kind": (st.get("alert") or {}).get("kind"),
-        "alert_title": (st.get("alert") or {}).get("title"), "alert_message": (st.get("alert") or {}).get("message"),
-        "alert_train": (st.get("alert") or {}).get("train"),
+        **{f"alert_{k}": al.get(k) for k in ("id", "kind", "title", "message", "train")},
         "disruption": dis[0]["header"] if dis else None, "disruptions": dis,
         "nearby_disruptions": [d["header"] for d in (st.get("nearby") or [])] if f else [],
         "weather": wx and {k: wx.get(k) for k in ("time", "temp", "wind", "gust", "precip")},
@@ -171,40 +167,45 @@ def sensor_basis(f):
     return T("basis", d=p["observed"], x=p["station"], n=p["stops_left"])
 
 
+def _publish_mqtt(tr, state_, attrs, running):
+    """Publish over MQTT. False when the sensor has to go through the REST API instead."""
+    key = tr["key"]
+    try:
+        broker = mqtt_broker()
+        if not broker:
+            if not _mqtt.get("no_broker"):
+                print("MQTT: no broker found (install the Mosquitto broker app or set mqtt_host); using the REST sensor")
+                _mqtt["no_broker"] = True
+            return False
+        if key not in _mqtt["cleaned"]:
+            try:   # remove the old REST sensor so the MQTT entity can take its entity id
+                _core("DELETE", f"states/sensor.{key}_train")
+            except Exception:
+                pass
+            _mqtt["cleaned"].add(key)
+        first = key not in _mqtt["configured"]
+        mqtt_publish(broker, mqtt_messages(tr, state_, attrs, first, running))
+        if first:
+            print(f"MQTT: sensor.{key}_train published to {broker['host']}:{broker['port']}")
+        _mqtt["configured"].add(key)
+        if _mqtt["error"]:
+            print("MQTT working again")
+        _mqtt["error"] = None
+        return True
+    except Exception as e:
+        if str(e) != _mqtt["error"]:
+            print("MQTT publish failed:", e)
+        _mqtt["error"] = str(e)
+        return key in _mqtt["configured"]      # the MQTT entity exists: don't create a second one through REST
+
+
 def publish(tr, f, running=True):
     """running=False: this trip doesn't run today (weekday trips at weekends and vice versa): the sensor is
     unavailable instead of "no_service"."""
     state_ = f["status"] if f else ("no_service" if running else "unavailable")
     attrs = sensor_attributes(tr, f)
-    if MQTT_ON:
-        try:
-            broker = mqtt_broker()
-            if broker:
-                key = tr["key"]
-                if key not in _mqtt["cleaned"]:
-                    try:   # remove the old REST sensor so the MQTT entity can take its entity id
-                        _core("DELETE", f"states/sensor.{key}_train")
-                    except Exception:
-                        pass
-                    _mqtt["cleaned"].add(key)
-                first = key not in _mqtt["configured"]
-                mqtt_publish(broker, mqtt_messages(tr, state_, attrs, first, running))
-                if first:
-                    print(f"MQTT: sensor.{key}_train published to {broker['host']}:{broker['port']}")
-                _mqtt["configured"].add(key)
-                if _mqtt["error"]:
-                    print("MQTT working again")
-                _mqtt["error"] = None
-                return
-            if not _mqtt.get("no_broker"):
-                print("MQTT: no broker found (install the Mosquitto broker app or set mqtt_host); using the REST sensor")
-                _mqtt["no_broker"] = True
-        except Exception as e:
-            if str(e) != _mqtt["error"]:
-                print("MQTT publish failed:", e)
-            _mqtt["error"] = str(e)
-            if tr["key"] in _mqtt["configured"]:
-                return     # the MQTT entity exists; don't create a second sensor through the REST API
+    if MQTT_ON and _publish_mqtt(tr, state_, attrs, running):
+        return
     try:
         _core("POST", f"states/sensor.{tr['key']}_train",
               {"state": state_, "attributes": {"friendly_name": T("sensor", x=tr["label"]), "icon": "mdi:train", **attrs}})

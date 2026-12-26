@@ -1,8 +1,8 @@
 """Early delay estimates learned from earlier trips, and how often they turn out right."""
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from common import O, T, THRESH, TZ, _num, hm, median, mins_between, quantile, t, trips_for
+from common import O, T, THRESH, _hm_dt, _num, median, mins_between, quantile, t, to_min, trips_for
 from trafikverket import fetch, name_of, observed, route_raw, sig
 from history import HIST_LOCK, load_hist, read_hist, save_hist, save_trip, trips_learned
 from weather import WX_FLAGS, conditions, weather_at
@@ -38,6 +38,20 @@ def trip_record(order, stops, frm, ident, day):
     return rec
 
 
+def usual_range(vals):
+    """The "usually a-b min" range: the middle half of the outcomes, once there are enough of them."""
+    if len(vals) < RANGE_SAMPLES:
+        return None
+    return [max(0, round(quantile(vals, .25))), max(0, round(quantile(vals, .75)))]
+
+
+def early_estimate(f, day, delay, method, samples, rng, **why):
+    """An estimate made before the train is under way, from the weather or the train ahead."""
+    return {"delay": delay, "method": method, "samples": samples, "range": rng, "per_stop": None, "station": None,
+            "observed": None, "stops_left": None,
+            "expected": (_hm_dt(day, f["planned"]) + timedelta(minutes=delay)).strftime("%H:%M"), **why}
+
+
 def predict(key, ident, station, obs, n, recs=None, flags=()):
     """Predicted delay (minutes) at my station, given delay `obs` seen at `station`, `n` stops before it.
 
@@ -67,11 +81,8 @@ def predict(key, ident, station, obs, n, recs=None, flags=()):
               ("station", outcomes(recs), None)]
     for method, vals, fl in tries:
         if len(vals) >= MIN_SAMPLES:
-            rng = None
-            if len(vals) >= RANGE_SAMPLES:
-                rng = [max(0, round(quantile(vals, .25))), max(0, round(quantile(vals, .75)))]
             out = {"delay": max(0, round(median(vals))), "method": method, "samples": len(vals),
-                   "range": rng, "per_stop": None}
+                   "range": usual_range(vals), "per_stop": None}
             if fl:
                 out["condition"] = fl
             return out
@@ -217,8 +228,7 @@ def weather_effect(recs, flags):
         if len(bad) >= MIN_SAMPLES and len(calm) >= MIN_SAMPLES:
             e["extra"] = max(0, round(sum(bad) / len(bad) - sum(calm) / len(calm)))
             e["typical"] = max(0, round(median(bad)))
-            if len(bad) >= RANGE_SAMPLES:
-                e["range"] = [max(0, round(quantile(bad, .25))), max(0, round(quantile(bad, .75)))]
+            e["range"] = usual_range(bad)
         rank = (e["extra"] is not None, e["extra"] or 0, e["samples"])
         if best is None or rank > best[0]:
             best = (rank, e)
@@ -227,17 +237,14 @@ def weather_effect(recs, flags):
 
 def outlook(key, f, day):
     """Before the train is under way: today's weather for my departure and what it usually means."""
-    wx = conditions(datetime.combine(day, hm(f["planned"]), TZ))
+    wx = conditions(_hm_dt(day, f["planned"]))
     if not wx:
         return None, None
     eff = weather_effect(trips_learned(key), wx["flags"]) if wx["flags"] else None
     wx["effect"] = eff
     p = None
     if eff and eff["extra"] and eff["typical"] is not None and eff["typical"] > f["delay"]:
-        planned = datetime.combine(day, hm(f["planned"]), TZ)
-        p = {"delay": eff["typical"], "method": "outlook", "condition": eff["condition"], "samples": eff["samples"],
-             "range": eff["range"], "per_stop": None, "station": None, "observed": None, "stops_left": None,
-             "expected": (planned + timedelta(minutes=eff["typical"])).strftime("%H:%M")}
+        p = early_estimate(f, day, eff["typical"], "outlook", eff["samples"], eff["range"], condition=eff["condition"])
     return wx, p
 
 
@@ -272,7 +279,7 @@ def ahead_pairs(key, today):
             prev = [y for y in rows[:i] if y["status"] != "cancelled"]      # days saved before 1.9.0
             if prev:
                 y = prev[-1]
-                gap = (hm(x["planned"]).hour * 60 + hm(x["planned"]).minute) - (hm(y["planned"]).hour * 60 + hm(y["planned"]).minute)
+                gap = to_min(x["planned"]) - to_min(y["planned"])
                 if 0 < gap <= AHEAD_GAP:
                     out.append((y["delay"], x["delay"]))
     return out
@@ -288,8 +295,7 @@ def knock_on(key, ahead_delay, today):
            "typical": None, "range": None}
     if len(mine) >= MIN_SAMPLES:
         out["typical"] = max(0, round(median(mine)))
-        if len(mine) >= RANGE_SAMPLES:
-            out["range"] = [max(0, round(quantile(mine, .25))), max(0, round(quantile(mine, .75)))]
+        out["range"] = usual_range(mine)
     return out
 
 
@@ -302,11 +308,8 @@ def knock_on_prediction(key, f, day, p):
     info = k and {**k, "ahead": a["planned"], "ahead_delay": a["delay"]}
     if k and k["typical"] is not None and k["typical"] >= THRESH and k["typical"] > f["delay"] \
             and (not p or k["typical"] > p["delay"]):
-        planned = datetime.combine(day, hm(f["planned"]), TZ)
-        p = {"delay": k["typical"], "method": "knock_on", "samples": k["samples"], "range": k["range"],
-             "per_stop": None, "station": None, "observed": None, "stops_left": None,
-             "expected": (planned + timedelta(minutes=k["typical"])).strftime("%H:%M"),
-             "ahead": a["planned"], "ahead_delay": a["delay"], "late": k["late"]}
+        p = early_estimate(f, day, k["typical"], "knock_on", k["samples"], k["range"],
+                           ahead=a["planned"], ahead_delay=a["delay"], late=k["late"])
     return p, info
 
 

@@ -41,6 +41,49 @@ def _alert_text(kind, tr, x, n, trains, extra):
     return T("a_dis", x=extra["header"]), extra.get("description") or T("a_dis_m", t=t)
 
 
+def _train_alerts(st, s, x, bus, basis):
+    """What could be pushed about one train right now. `s` is what has been seen and pushed about it today."""
+    if x["status"] == "cancelled":
+        return [] if s["cancel"] else [(0, "cancelled", x, 0, {"bus": bus})]
+    out = []
+    if x.get("track_changed") and x.get("track") and x["track"] not in s["tracks"]:
+        out.append((2, "track", x, 0, {}))
+    p = x.get("prediction") if x.get("likely_late") else None
+    est = max(THRESH, min(p["delay"], p["range"][0] if p.get("range") else p["delay"])) if p else 0
+    confirmed = x["delay"] >= THRESH
+    m = max(x["delay"] if confirmed else 0, est)
+    s["seen"] = (s["seen"] + [m])[-ALERT_HOLD:]
+    if m >= THRESH:
+        s["ok"] = 0
+        held = len(s["seen"]) >= ALERT_HOLD and min(s["seen"]) >= THRESH
+        # the level to push is what has held (the smaller of the last polls), unless Trafikverket says so
+        lvl = m if confirmed else min(s["seen"])
+        worse = lvl >= s["level"] + ALERT_STEP and _alert_clock() - st["last_delay_push"] >= ALERT_GAP
+        if (confirmed or held) and (s["level"] == 0 or worse):
+            out.append((1, "delayed" if confirmed else "predicted", x, lvl, {"basis": basis}))
+    elif s["level"]:
+        s["ok"] += 1
+        if s["ok"] >= ALERT_HOLD and not s["recovered"]:
+            out.append((3, "recovered", x, 0, {}))
+    return out
+
+
+def _remember(st, kind, x, n, extra):
+    """Note what is being pushed, so it isn't pushed again."""
+    s = st["trains"].get(str(x["id"]))
+    if kind == "cancelled":
+        s["cancel"] = True
+    elif kind == "track":
+        s["tracks"].append(x["track"])
+    elif kind in ("delayed", "predicted"):
+        s["level"], s["recovered"] = n, False
+        st["last_delay_push"] = _alert_clock()
+    elif kind == "recovered":
+        s["level"], s["recovered"], s["ok"] = 0, True, 0
+    elif kind == "disruption":
+        st["dis"].append(extra["header"])
+
+
 def alert_step(tr, trains, f, now, dis=(), bus=None, basis=None):
     """Decide whether anything happened that is worth a push, and remember it (survives restarts).
 
@@ -68,56 +111,17 @@ def alert_step(tr, trains, f, now, dis=(), bus=None, basis=None):
                 continue
             s = st["trains"].setdefault(str(x["id"]), {"level": 0, "seen": [], "ok": 0, "cancel": False,
                                                        "tracks": [], "recovered": False})
-            if x["status"] == "cancelled":
-                if not s["cancel"]:
-                    cands.append((0, "cancelled", x, 0, {"bus": bus}))
-                continue
-            if x.get("track_changed") and x.get("track") and x["track"] not in s["tracks"]:
-                cands.append((2, "track", x, 0, {}))
-            p = x.get("prediction") if x.get("likely_late") else None
-            est = None
-            if p:
-                low = p["range"][0] if p.get("range") else p["delay"]
-                est = max(THRESH, min(p["delay"], low))
-            confirmed = x["delay"] if x["delay"] >= THRESH else None
-            m = max(confirmed or 0, est or 0)
-            s["seen"] = (s["seen"] + [m])[-ALERT_HOLD:]
-            if m >= THRESH:
-                s["ok"] = 0
-                held = len(s["seen"]) >= ALERT_HOLD and min(s["seen"]) >= THRESH
-                kind = "delayed" if confirmed else "predicted"
-                # the level to push is what has held (the smaller of the last polls), unless Trafikverket says so
-                lvl = m if confirmed else min(s["seen"])
-                due = _alert_clock() - st["last_delay_push"] >= ALERT_GAP
-                if s["level"] == 0 and (confirmed or held):
-                    cands.append((1, kind, x, lvl, {"basis": basis if x is f else None}))
-                elif s["level"] and lvl >= s["level"] + ALERT_STEP and (confirmed or held) and due:
-                    cands.append((1, kind, x, lvl, {"basis": basis if x is f else None}))
-            elif s["level"]:
-                s["ok"] += 1
-                if s["ok"] >= ALERT_HOLD and not s["recovered"]:
-                    cands.append((3, "recovered", x, 0, {}))
+            cands += _train_alerts(st, s, x, bus, basis if x is f else None)
         if f is not None and dis:
             d = dis[0]
             if d["header"] not in st["dis"] and any(x is f or x["id"] == f["id"] for x in mine):
                 cands.append((4, "disruption", f, 0, {"header": d["header"], "description": d.get("description")}))
         if cands:
-            _, kind, x, n, extra = sorted(cands, key=lambda c: c[0])[0]
-            s = st["trains"].get(str(x["id"]))
-            if kind == "cancelled":
-                s["cancel"] = True
-            elif kind == "track":
-                s["tracks"].append(x["track"])
-            elif kind in ("delayed", "predicted"):
-                s["level"], s["recovered"] = n, False
-                st["last_delay_push"] = _alert_clock()
-                if kind == "predicted":
-                    ps = h.setdefault("_push_pending", {}).setdefault(tr["key"], {})
-                    ps.setdefault(f"{day}:{x['id']}", {"date": day, "id": str(x["id"]), "minutes": n})
-            elif kind == "recovered":
-                s["level"], s["recovered"], s["ok"] = 0, True, 0
-            elif kind == "disruption":
-                st["dis"].append(extra["header"])
+            _, kind, x, n, extra = min(cands, key=lambda c: c[0])
+            _remember(st, kind, x, n, extra)
+            if kind == "predicted":
+                h.setdefault("_push_pending", {}).setdefault(tr["key"], {}).setdefault(
+                    f"{day}:{x['id']}", {"date": day, "id": str(x["id"]), "minutes": n})
             title, msg = _alert_text(kind, tr, x, n, trains, extra)
             st["seq"] += 1
             st["last"] = {"id": f"{day}:{tr['key']}:{st['seq']}", "kind": kind, "train": x["planned"],

@@ -1,11 +1,8 @@
 """SMHI's forecast, and an hourly log of the conditions that slow trains down."""
-import json
-import os
 import time
-import urllib.request
 from datetime import datetime, timedelta
 
-from common import FROM, O, TZ, get_json
+from common import FROM, O, TZ, get_json, supervisor
 from trafikverket import coords, sig
 from history import HIST_LOCK, load_hist, read_hist, save_hist
 
@@ -59,12 +56,9 @@ def weather_point():
         c = None
     if c:
         return c
-    tok = os.environ.get("SUPERVISOR_TOKEN")
-    if tok and "home" not in _wx:
+    if "home" not in _wx:
         try:
-            req = urllib.request.Request("http://supervisor/core/api/config", headers={"Authorization": f"Bearer {tok}"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                cfg = json.load(r)
+            cfg = supervisor("core/api/config")
             _wx["home"] = (float(cfg["latitude"]), float(cfg["longitude"]))
         except Exception:
             _wx["home"] = None

@@ -7,7 +7,7 @@ import urllib.request
 from datetime import datetime, time as dtime, timedelta
 from xml.sax.saxutils import escape
 
-from common import KEY, O, THRESH, TZ, _public, hm, mins_between, t
+from common import KEY, O, THRESH, TZ, _hm_dt, _public, hm, mins_between, t
 
 API = "https://api.trafikinfo.trafikverket.se/v2/data.json"
 sigs = {}
@@ -44,13 +44,28 @@ def xa(v):
     return escape(str(v), {'"': "&quot;"})
 
 
+def ask(objecttype, version, where, fields="", attrs=""):
+    """One question to Trafikverket: the rows of `objecttype` that match the filter `where`."""
+    include = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in fields.split())
+    return query(f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="{objecttype}" '
+                 f'schemaversion="{version}"{attrs}><FILTER>{where}</FILTER>{include}</QUERY></REQUEST>').get(objecttype) or []
+
+
+def eq(name, value):
+    return f'<EQ name="{name}" value="{xa(value)}"/>'
+
+
+def announcements(where, first, last, fields):
+    """Advertised arrivals and departures planned between two times, in timetable order."""
+    return ask("TrainAnnouncement", "1.9",
+               f'<AND>{where}{eq("Advertised", "true")}<GTE name="AdvertisedTimeAtLocation" value="{first.isoformat()}"/>'
+               f'<LTE name="AdvertisedTimeAtLocation" value="{last.isoformat()}"/></AND>',
+               fields, ' orderby="AdvertisedTimeAtLocation"')
+
+
 def sig(name):
     if name not in sigs:
-        res = query(
-            f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
-            f'<FILTER><EQ name="AdvertisedLocationName" value="{xa(name)}"/></FILTER>'
-            f'</QUERY></REQUEST>')
-        rows = res.get("TrainStation") or []
+        rows = ask("TrainStation", "1.4", eq("AdvertisedLocationName", name))
         if not rows:
             raise TrafikverketError(f"no station called '{name}' at Trafikverket, check the spelling (e.g. 'Uppsala C')")
         row = rows[0]
@@ -75,12 +90,8 @@ def _point(row):
 def name_of(codes):
     miss = [c for c in set(codes) if c not in names]
     if miss:
-        eqs = "".join(f'<EQ name="LocationSignature" value="{xa(c)}"/>' for c in miss)
         try:
-            res = query(
-                f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainStation" schemaversion="1.4">'
-                f'<FILTER><OR>{eqs}</OR></FILTER></QUERY></REQUEST>')
-            for r in res.get("TrainStation") or []:
+            for r in ask("TrainStation", "1.4", f'<OR>{"".join(eq("LocationSignature", c) for c in miss)}</OR>'):
                 try:
                     names[r["LocationSignature"]] = str(r["AdvertisedLocationName"])
                     counties[r["LocationSignature"]] = r.get("CountyNo") or []
@@ -116,20 +127,14 @@ def bike_note(x):
 
 def fetch(day, tr, lead=0):
     """Departures in the trip's window (and `lead` minutes before it, marked "early", to know the train ahead)."""
-    a = (datetime.combine(day, hm(tr["start"]), TZ) - timedelta(minutes=lead)).isoformat()
-    b = datetime.combine(day, hm(tr["end"]), TZ).isoformat()
     frm, to = sig(tr["from"]), sig(tr["to"])
-    fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in (
+    rows = announcements(
+        eq("ActivityType", "Avgang") + eq("LocationSignature", frm),
+        _hm_dt(day, tr["start"]) - timedelta(minutes=lead), _hm_dt(day, tr["end"]),
         "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled "
-        "Deviation OtherInformation ProductInformation ToLocation ViaToLocation TrackAtLocation").split())
-    res = query(
-        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
-        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="ActivityType" value="Avgang"/>'
-        f'<EQ name="LocationSignature" value="{xa(frm)}"/><EQ name="Advertised" value="true"/>'
-        f'<GTE name="AdvertisedTimeAtLocation" value="{a}"/><LTE name="AdvertisedTimeAtLocation" value="{b}"/>'
-        f'</AND></FILTER>{fields}</QUERY></REQUEST>')
+        "Deviation OtherInformation ProductInformation ToLocation ViaToLocation TrackAtLocation")
     out, seen, bad = [], set(), 0
-    for x in res.get("TrainAnnouncement") or []:
+    for x in rows:
         try:
             dest = [l["LocationName"] for l in (x.get("ToLocation") or []) + (x.get("ViaToLocation") or [])]
             ident = str(x["AdvertisedTrainIdent"])
@@ -167,16 +172,10 @@ def fetch(day, tr, lead=0):
 def route_raw(ident, day):
     """(order, stops) for one train on one day: stations in timetable order and {sig: {ActivityType: announcement}}."""
     a = datetime.combine(day, dtime(0, 0), TZ)
-    b = a + timedelta(days=1, hours=4)
-    fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in (
-        "LocationSignature ActivityType AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation").split())
-    res = query(
-        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
-        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="AdvertisedTrainIdent" value="{xa(ident)}"/>'
-        f'<EQ name="Advertised" value="true"/><GTE name="AdvertisedTimeAtLocation" value="{a.isoformat()}"/>'
-        f'<LTE name="AdvertisedTimeAtLocation" value="{b.isoformat()}"/></AND></FILTER>{fields}</QUERY></REQUEST>')
+    rows = announcements(eq("AdvertisedTrainIdent", ident), a, a + timedelta(days=1, hours=4),
+                         "LocationSignature ActivityType AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation")
     stops, order = {}, []
-    for x in res.get("TrainAnnouncement") or []:
+    for x in rows:
         try:
             loc, act = x["LocationSignature"], x["ActivityType"]
             t(x["AdvertisedTimeAtLocation"]), t(x.get("EstimatedTimeAtLocation")), t(x.get("TimeAtLocation"))
@@ -201,17 +200,11 @@ def train_arrivals(tr, day, a, b):
     hit = _arr_cache.get(k)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
-    lo, hi = a.isoformat(), (b + timedelta(hours=3)).isoformat()
-    fields = "".join(f"<INCLUDE>{f}</INCLUDE>" for f in
-                     "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled".split())
-    res = query(
-        f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY objecttype="TrainAnnouncement" schemaversion="1.9" '
-        f'orderby="AdvertisedTimeAtLocation"><FILTER><AND><EQ name="ActivityType" value="Ankomst"/>'
-        f'<EQ name="LocationSignature" value="{xa(sig(tr["to"]))}"/><EQ name="Advertised" value="true"/>'
-        f'<GTE name="AdvertisedTimeAtLocation" value="{lo}"/><LTE name="AdvertisedTimeAtLocation" value="{hi}"/>'
-        f'</AND></FILTER>{fields}</QUERY></REQUEST>')
+    rows = announcements(
+        eq("ActivityType", "Ankomst") + eq("LocationSignature", sig(tr["to"])), a, b + timedelta(hours=3),
+        "AdvertisedTrainIdent AdvertisedTimeAtLocation EstimatedTimeAtLocation TimeAtLocation Canceled")
     out = {}
-    for x in res.get("TrainAnnouncement") or []:
+    for x in rows:
         try:
             adv = t(x["AdvertisedTimeAtLocation"])
             real = t(x.get("TimeAtLocation")) or t(x.get("EstimatedTimeAtLocation")) or adv
@@ -234,12 +227,10 @@ def train_messages(county_list):
     key = tuple(sorted(county_list))
     if _msg_cache["key"] == key and time.time() - _msg_cache["at"] < 120:
         return _msg_cache["rows"]
-    eqs = "".join(f'<EQ name="CountyNo" value="{xa(c)}"/>' for c in key)
+    eqs = "".join(eq("CountyNo", c) for c in key)
     county = eqs if len(key) == 1 else f"<OR>{eqs}</OR>"
-    res = query(f'<REQUEST><LOGIN authenticationkey="{xa(KEY)}"/><QUERY namespace="ols.open" objecttype="OperativeEvent" '
-                f'schemaversion="1.0" orderby="ModifiedDateTime desc" limit="100"><FILTER><AND>{county}'
-                f'<EQ name="EventState" value="1"/></AND></FILTER></QUERY></REQUEST>')
-    rows = res.get("OperativeEvent", [])
+    rows = ask("OperativeEvent", "1.0", f'<AND>{county}{eq("EventState", 1)}</AND>',
+               attrs=' namespace="ols.open" orderby="ModifiedDateTime desc" limit="100"')
     _msg_cache.update(key=key, at=time.time(), rows=rows)
     return rows
 
