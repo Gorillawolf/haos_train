@@ -8,7 +8,7 @@ import pytest
 
 from conftest import SOUTH, at, shift
 from test_app import D, browser  # noqa: F401
-from test_v180 import KEY, morning_buses
+from test_buses import KEY, morning_buses
 
 
 def opts(app, now, **kw):

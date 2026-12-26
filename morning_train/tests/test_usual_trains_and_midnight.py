@@ -5,8 +5,8 @@ import yaml
 
 from conftest import ADDON, SOUTH, at, shift
 from test_app import D, browser, server  # noqa: F401  (shared fixtures)
-from test_features import page_with, _status  # noqa: F401
-from test_v180 import KEY
+from test_disruptions_and_mqtt import page_with, _status  # noqa: F401
+from test_buses import KEY
 
 
 def test_usual_match(make_app):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.2
+- Housekeeping: `app.py` is split into nine smaller files and repeated code is gone. Nothing changes on the page, in the sensors or in the alerts, except that *Other ways to get there* now explains a refused Trafiklab key instead of saying *HTTPError*.
+- The README is a short introduction; settings, attributes and troubleshooting are in the documentation tab.
+
 ## 1.10.1
 - **Usual departures survive small timetable changes.** A usual departure now matches the nearest train within 3 minutes (07:39 follows the 07:38). Before, a train that had moved a minute silently lost its alerts. If nothing matches, the page and the log say so.
 - **Fix:** when an evening train was cancelled, the buses home were hidden behind *Other ways to get there*, which also asked for a Trafiklab key you may already have.
