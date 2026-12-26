@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from conftest import SOUTH, at, shift
 from test_app import D, server, browser  # noqa: F401  (shared fixtures)
-from test_features import page_with, _status  # noqa: F401
+from test_disruptions_and_mqtt import page_with, _status  # noqa: F401
 
 AHEAD = shift(SOUTH, -30)          # the train 30 minutes before mine (07:20 -> 06:50 at Storvreta)
 

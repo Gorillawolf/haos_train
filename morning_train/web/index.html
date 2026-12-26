@@ -146,6 +146,7 @@ const I18N={
   o_title:'Other ways to {x}',o_sub:'Sorted by when you arrive{w}',o_walk:' · walk included',o_open:'Show',
   o_bus:'Bus {x}',o_train:'Train {x}',o_track:'track {x}',o_stop:'stop {x}',o_fast:'fastest',o_cx:'cancelled',
   o_leave:'Leave {t} for {w} · arrives {a}',o_none:'No other trains or buses in the next hour.',o_lt:'Train',o_lb:'Bus',o_lw:'Walk',o_arr:'Arrives',
+  usualmiss:'No train at {x} today. Check your usual departures in the settings.',
   o_nokey:'Add a Trafiklab key in the settings to see buses here too.',o_buserr:'Bus times unavailable: {x}',
   o_trouble_c:'Your {t} is cancelled',o_trouble_l:'Your {t} is very late',o_missed:'too late to reach',
   picked:'You picked this train',backnext:'← Back to the next train',loading:'Loading the route…',rerr:'Route unavailable'},
@@ -179,6 +180,7 @@ const I18N={
   o_title:'Andra sätt till {x}',o_sub:'Sorterat efter när du är framme{w}',o_walk:' · gångtid inräknad',o_open:'Visa',
   o_bus:'Buss {x}',o_train:'Tåg {x}',o_track:'spår {x}',o_stop:'läge {x}',o_fast:'snabbast',o_cx:'inställd',
   o_leave:'Gå {t} till {w} · framme {a}',o_none:'Inga andra tåg eller bussar inom en timme.',o_lt:'Tåg',o_lb:'Buss',o_lw:'Gång',o_arr:'Framme',
+  usualmiss:'Inget tåg {x} idag. Kontrollera dina vanliga avgångar i inställningarna.',
   o_nokey:'Lägg till en Trafiklab-nyckel i inställningarna så syns bussar här också.',o_buserr:'Busstider saknas: {x}',
   o_trouble_c:'Ditt {t} är inställt',o_trouble_l:'Ditt {t} är mycket sent',o_missed:'hinner inte',
   picked:'Du valde det här tåget',backnext:'← Tillbaka till nästa tåg',loading:'Hämtar rutten…',rerr:'Rutten saknas'}};
@@ -290,15 +292,17 @@ function optsCard(k,T){
   const L=card.list||[];
   const sub=`<div class="meta" style="margin-top:2px">${card.trouble?`<b style="color:var(--bad)">${tx(card.reason==='cancelled'?'o_trouble_c':'o_trouble_l',{t:esc(card.trouble)})}</b> · `:''}${tx('o_sub',{w:(card.walk_station||card.walk_bus)?tx('o_walk'):''})}</div>`;
   if(!L.length)return `<div class="card opts${card.trouble?' trouble':''}">${head}${sub}<div class="meta">${tx('o_none')}</div></div>`;
-  const tm=[];L.forEach(o=>{tm.push(mins(o.leave),mins(o.depart));if(o.arrive)tm.push(mins(o.arrive))});
+  // Minutes on one axis around now, so 00:15 comes after 23:50
+  const ref=mins(card.updated),mins2=s=>{const m=mins(s);return m<ref-720?m+1440:m>ref+720?m-1440:m};
+  const tm=[];L.forEach(o=>{tm.push(mins2(o.leave),mins2(o.depart));if(o.arrive)tm.push(mins2(o.arrive))});
   const lo=Math.floor(Math.min(...tm)/10)*10,hi=Math.max(lo+30,Math.ceil(Math.max(...tm)/10)*10),pct=m=>(m-lo)/(hi-lo)*100;
-  const fmt=m=>String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+  const fmt=m=>String(Math.floor((m+1440)/60)%24).padStart(2,'0')+':'+String((m+1440)%60).padStart(2,'0');
   const step=hi-lo>150?60:hi-lo>60?30:hi-lo>30?15:10,ticks=[];
   for(let m=Math.ceil(lo/step)*step;m<=hi;m+=step)ticks.push(m);
   const rows=L.map(o=>{
     const name=o.mode==='bus'?tx('o_bus',{x:esc(o.line)}):tx('o_train',{x:esc(o.id)});
     const where=o.where?' · '+tx(o.mode==='bus'?'o_stop':'o_track',{x:esc(o.where)}):'';
-    const d=mins(o.depart),a=o.arrive?mins(o.arrive):d+20,lv=mins(o.leave);
+    const d=mins2(o.depart),a=o.arrive?mins2(o.arrive):d+20,lv=mins2(o.leave);
     const walk=o.walk?`<div class="ow" style="left:${pct(lv)}%;width:${Math.max(0,pct(d)-pct(lv))}%"></div>`:'';
     const bar=`<div class="ob ${o.cancelled?'x':o.mode==='bus'?'bus':'tn'}${o.best?' best':''}" style="left:${pct(d)}%;width:${Math.max(3,pct(a)-pct(d))}%"></div>`;
     const arr=o.cancelled?`<div class="oa" style="color:var(--bad);font-size:12px">${tx('o_cx')}</div>`:`<div class="oa">${o.arrive?esc(o.arrive):'–'}</div>`;
@@ -308,7 +312,7 @@ function optsCard(k,T){
   }).join('');
   const b=card.best,bw=b?(b.mode==='bus'?tx('o_bus',{x:esc(b.line)}):tx('o_train',{x:esc(b.id)})).toLowerCase():'';
   const leave=b?`<div class="oleave">🚶 ${tx('o_leave',{t:`<b>${esc(b.leave)}</b>`,w:bw,a:esc(b.arrive)})}</div>`:'';
-  const note=!card.buses?`<div class="meta">${tx('o_nokey')}</div>`:card.bus_error?`<div class="meta">${tx('o_buserr',{x:esc(card.bus_error)})}</div>`:'';
+  const note=card.need_key?`<div class="meta">${tx('o_nokey')}</div>`:card.bus_error?`<div class="meta">${tx('o_buserr',{x:esc(card.bus_error)})}</div>`:'';
   return `<div class="card opts${card.trouble?' trouble':''}">${head}${sub}<div class="oax"><span></span><div>${ticks.map(m=>`<span style="left:${pct(m)}%">${fmt(m)}</span>`).join('')}</div><span style="text-align:right">${tx('o_arr')}</span></div>${rows}
     <div class="olg"><span><i style="background:var(--ok)"></i>${tx('o_lt')}</span><span><i style="background:#6d5fd3"></i>${tx('o_lb')}</span><span><i style="background:var(--mute);height:2px;opacity:.5"></i>${tx('o_lw')}</span></div>${leave}${note}</div>`;
 }
@@ -367,27 +371,27 @@ function render(d){
     const big=likely?`<span style="color:var(--tint)">~${p.expected}</span><s>${f.planned}</s>`
       :f.status==='delayed'?`<span style="color:var(--tint)">${f.expected}</span><s>${f.planned}</s>`:f.planned;
     let basis='';
+    const rng=p&&p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
+    const still=likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:'';
     if(p&&!f.departed&&p.method==='knock_on'){
-      basis=`<div class="basis">${tx('knock',{x:esc(p.ahead),d:p.ahead_delay,n:p.delay,l:p.late,s:p.samples})}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+      basis=`<div class="basis">${tx('knock',{x:esc(p.ahead),d:p.ahead_delay,n:p.delay,l:p.late,s:p.samples})}${still}</div>`;
     }else if(p&&!f.departed&&p.method==='outlook'){
-      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
-      basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+      basis=`<div class="basis">${tx('outlook',{c:cname(p.condition),d:p.delay,n:p.samples})}${rng}${still}</div>`;
     }else if(p&&!f.departed){
       const at=p.observed>=1?tx('latex',{n:p.observed,x:esc(p.station)}):tx('ontimex',{x:esc(p.station)});
       const n=p.samples,stn=esc(p.station);
       const how={same_train:tx('same_train',{v:p.delay>=1?'+'+p.delay+' min':tx('ontime'),x:stn,n}),
         station:tx('station',{n,x:stn}),weather:tx('wxstation',{n,x:stn,c:cname(p.condition||'')}),per_stop:tx('per_stop',{r:p.per_stop,n}),default:tx('default',{r:p.per_stop})}[p.method]||'';
-      const rng=p.range&&p.range[0]!==p.range[1]?` <span style="white-space:nowrap">${tx('usually',{a:p.range[0],b:p.range[1]})}</span>`:'';
       basis=`<div class="basis">${tx('last')} ${at}, ${tx('away',{n:p.stops_left,s:stops(p.stops_left)})}`+
-        `${how||rng?`<br>${how}${rng}`:''}${likely?`<br>${tx('still',{v:f.delay>=1?'+'+f.delay+' min':tx('ontime')})}`:''}</div>`;
+        `${how||rng?`<br>${how}${rng}`:''}${still}</div>`;
     }
     const trk=f.track?(f.track_changed?` · <span class="trk">${tx('moved')}: ${tx('track',{x:esc(f.track)})}</span>${f.previous_track?` (${tx('was',{x:esc(f.previous_track)})})`:''}`:` · ${tx('track',{x:esc(f.track)})}`):'';
     h+=`<div class="card hero" style="--tint:var(${tint})">${route}
     <div class="big">${big}</div>
     <div class="status">${txt}</div>${likely?confLine(p):''}
     <div class="meta">${tx('to',{p:esc(f.product),x:esc(f.to)})}${trk}${f.departed?' · '+tx('departed'):''}${bikeTag(f)}</div>${aheadLine(f)}
-    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${isPick?'':wxLine(T.weather)}${basis}${isPick?`<button class="back" onclick="unpick()">${tx('backnext')}</button>`:''}</div>`;
-    h+=(T.options?optsCard(key,T):busCard(T.bus))+alertCard(T.disruptions)+nearCard(T.nearby);
+    ${f.note?`<div class="meta">${esc(f.note)}</div>`:''}${(T.usual_missing||[]).length?`<div class="meta">⚠ ${tx('usualmiss',{x:esc(T.usual_missing.join(', '))})}</div>`:''}${isPick?'':wxLine(T.weather)}${basis}${isPick?`<button class="back" onclick="unpick()">${tx('backnext')}</button>`:''}</div>`;
+    h+=(T.options?optsCard(key,T):'')+(T.options&&T.options.buses?'':busCard(T.bus))+alertCard(T.disruptions)+nearCard(T.nearby);
     if(T.route&&T.route.id===f.id)h+=routeCard(T.route,tint);
     else if(isPick){
       const c=ROUTES[key+':'+f.id];

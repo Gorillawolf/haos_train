@@ -16,12 +16,13 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `from_station` | Storvreta | Station you leave from |
 | `to_station` | Uppsala C | Morning destination |
 | `window_start` / `window_end` | 06:30 / 08:00 | Morning time window |
-| `usual_departure` | | Your train(s), e.g. `06:42,07:12`. The app follows the first that hasn't left yet |
+| `usual_departure` | | Your train(s), e.g. `06:42,07:12`. The app follows the first that hasn't left yet. The time doesn't have to be exact: the nearest train within 4 minutes, earlier or later, counts |
 | `evening_to_station` | Gävle C | Evening destination |
 | `evening_start` / `evening_end` | 16:00 / 21:00 | Evening time window |
 | `evening_usual_departure` | | Your evening train(s) |
 | `dayoff_start` / `dayoff_end` | 00:00 / 23:59 | Window on weekends and public holidays |
 | `delay_threshold_minutes` | 2 | Minutes late before a train counts as delayed |
+| `alert_step_minutes` | 5 | How much worse a delay must get before it is pushed again |
 | `delay_growth_per_stop` | 0.5 | Extra minutes a late train is assumed to lose per remaining stop, until enough history is learned |
 | `history_days` | 30 | Days of past trips to fetch from Trafikverket at start-up, to learn from. `0` turns it off |
 | `learned_trips_max` | 1000 | Learned trips kept per trip type |
@@ -33,6 +34,7 @@ Shows whether your train from Storvreta is on time, using live data from Trafikv
 | `bus_stop` | (your station) | Your bus stop, as Trafiklab names it |
 | `bus_city_stop` | (city Centralstation) | The city bus stop, e.g. `Uppsala Centralstation` |
 | `bus_window_minutes` | 30 | How far before and after a cancelled train to look for buses |
+| `walk_to_station_minutes` / `walk_to_bus_minutes` | 0 | Your walk, used for *when to leave* |
 | `trafiklab_calls_per_30_days` | 80000 | The most Trafiklab calls in any 30 days; keep it under your key's limit |
 | `mqtt` | false | Publish the sensors as MQTT entities (see below) |
 | `mqtt_host` … `mqtt_password` | | Only for a broker other than the Mosquitto app |
@@ -48,7 +50,49 @@ Station names must match Trafikverket's names exactly (for example `Uppsala C`, 
 | `sensor.to_uppsala_train` | Weekends and public holidays |
 | `sensor.to_gavle_train` | Weekends and public holidays |
 
-State is `on_time`, `delayed`, `cancelled` or `no_service`, as reported by Trafikverket. Sensors for trips that don't run today (weekday trips at weekends and the other way round) are *unavailable*. Attributes: `planned`, `expected`, `delay_minutes`, `destination`, `from`, `to`, `usual_departures`, the app's own estimate: `likely_late`, `predicted_delay_minutes`, `predicted_expected`, `prediction_basis`, `prediction_method`, `prediction_accuracy`, `prediction_accuracy_trips`, `push_accuracy`, `pushes_scored`, the push to send: `alert_id`, `alert_kind`, `alert_title`, `alert_message`, `alert_train` (they change only when a push is due, see below), and `track`, `track_changed`, `previous_track`, `disruption`, `disruptions`, `nearby_disruptions`, `weather`, `weather_conditions`, `weather_extra_minutes`, and this month's `punctuality_percent`, `punctuality_avg_delay`, `punctuality_cancelled`, `punctuality_trips`, `punctuality_month`.
+**State:** `on_time`, `delayed`, `cancelled`, or `no_service` when no train runs in the window. *Unavailable* on days the trip doesn't run.
+
+**Attributes:**
+
+| Attribute | Example | Meaning |
+|---|---|---|
+| `planned` | `07:12` | Timetabled departure from your station |
+| `expected` | `07:21` | Actual or estimated departure |
+| `delay_minutes` | `9` | Minutes late, according to Trafikverket |
+| `destination` | `Uppsala C` | The train's final destination |
+| `from`, `to` | `Storvreta`, `Uppsala C` | The trip this sensor follows |
+| `usual_departures` | `["06:42", "07:12"]` | Your configured trains |
+| `likely_late` | `true` | The app predicts a delay that Trafikverket doesn't show yet |
+| `predicted_delay_minutes` | `5` | The app's estimate of the delay at your station |
+| `predicted_expected` | `07:17` | The app's estimated departure time |
+| `prediction_basis` | `+3 min at Sösdala, 2 stops away` | The report the estimate is based on, or `Snow: trains here usually end up +7 min (5 trips)` |
+| `prediction_method` | `same_train` | `weather`, `same_train`, `station`, `per_stop`, `default`, `on_time`, `outlook` (a weather warning before the train has started) or `knock_on` (the train ahead is late) |
+| `prediction_range` | `4–8` | Usual spread of the estimate, minutes |
+| `prediction_confidence`, `prediction_confidence_percent` | `usually 4–8 min, right 8 times out of 10`, `80` | How often this kind of estimate was right (within 2 min) in the last 30 days |
+| `train_ahead` | `{planned: "06:50", delay: 8}` | The train before yours from your station |
+| `no_bike`, `bike_note` | `true`, `Ingen cykel` | The shown train doesn't take bikes, and Trafikverket's text |
+| `no_bike_usual` | `["07:12"]` | Your usual trains today that don't take bikes and haven't left |
+| `prediction_accuracy` | `83` | % of early estimates within ±2 min over 30 days (empty until measured) |
+| `prediction_accuracy_trips` | `23` | How many trips that is based on |
+| `track` | `4` | Departure track |
+| `track_changed` | `true` | The track changed since it was first announced |
+| `previous_track` | `2` | The track before the change |
+| `disruption` | `Signalfel` | Header of the latest traffic message on your route, or empty |
+| `disruptions` | `[{header, description, start, expected_end, updated}]` | Up to three traffic messages that are hitting your trains |
+| `nearby_disruptions` | `["Gävle-Arlanda-Stockholm"]` | Other messages on the line that aren't hitting your trains |
+| `push_accuracy`, `pushes_scored` | `80`, `10` | % of "likely late" pushes that were right, and how many were scored |
+| `alert_id`, `alert_kind`, `alert_title`, `alert_message`, `alert_train` | `2026-11-27:morning:1`, `delayed`, … | The latest push. They change only when a new one is due |
+| `weather` | `{time, temp, wind, gust, precip}` | SMHI's forecast for your departure |
+| `weather_conditions` | `["snow"]` | `snow`, `leaves`, `cold`, `wind`, `rain` |
+| `weather_extra_minutes` | `6` | How much later your trains usually are in that weather (empty while learning) |
+| `punctuality_percent` | `85` | % on time this month (finished days) |
+| `punctuality_avg_delay` | `0.9` | Average delay this month, minutes |
+| `punctuality_cancelled`, `punctuality_trips` | `1`, `40` | Cancellations and trips this month |
+| `punctuality_month` | `November 2026` | The month the numbers are for |
+| `buses` | `[{line, planned, expected, arrives, cancelled}]` | Buses around a cancelled train, or the next buses on the weekend tab to the city |
+| `next_bus`, `next_bus_arrives` | `07:00 (115)`, `07:25` | The first of them that hasn't left |
+
+The prediction attributes are empty once the train has left your station, or before it has reported anywhere.
 
 ## Early delay prediction
 
@@ -70,7 +114,9 @@ The sensor state still follows Trafikverket, so existing automations keep workin
 
 **Bikes.** Trains marked *Ingen cykel* by Trafikverket get a 🚲 tag; `no_bike_usual` lists your usual trains today without bike room, for the example `bike_notification.yaml` automation that pushes to your phone.
 
-**Buses when a train is cancelled.** With a `trafiklab_key`, a cancelled train gets a card with the buses around that time: from your stop to the city in the morning, from the city home in the evening, and the next buses on the weekend tab to the city. Each bus's real list of stops decides whether it goes the right way (line numbers change when buses turn around), and gives the arrival time. Sensor attributes: `buses`, `next_bus`, `next_bus_arrives`. Bus times refresh every minute; the app counts Trafiklab calls over the last 30 days and never goes over `trafiklab_calls_per_30_days`.
+**Other ways to get there.** When your train is cancelled or very late, a card lists trains and buses by arrival time, with when to leave home. On a normal day it opens when you tap it.
+
+**Buses when a train is cancelled.** Create a free project at [trafiklab.se](https://www.trafiklab.se/) with a key for *Trafiklab Realtime APIs* and put it in `trafiklab_key`. Then a cancelled train gets a card with the buses around that time: from your stop to the city in the morning, from the city home in the evening, and the next buses on the weekend tab to the city. Each bus's real list of stops decides whether it goes the right way (line numbers change when buses turn around), and gives the arrival time. Sensor attributes: `buses`, `next_bus`, `next_bus_arrives`. Bus times refresh every minute; the app counts Trafiklab calls over the last 30 days and never goes over `trafiklab_calls_per_30_days`.
 
 **Monthly report.** On time share, average delay and cancellations per month, for each usual departure and together. Days older than 60 are kept as monthly totals.
 
@@ -82,7 +128,7 @@ The sensor state still follows Trafikverket, so existing automations keep workin
 
 ## MQTT entities
 
-With `mqtt: true` the sensors are published over MQTT as a *Morning Train* device, with the same entity IDs. They survive restarts and can be renamed and put in areas. With the Mosquitto app nothing else is needed; the app gets the broker from Home Assistant. If the broker can't be reached, the app keeps writing the sensors the old way and logs `MQTT publish failed`.
+With `mqtt: true` the sensors are published over MQTT as a *Morning Train* device, with the same entity IDs. They survive restarts and can be renamed and put in areas. With the Mosquitto app nothing else is needed; the app gets the broker from Home Assistant. If you end up with `sensor.morning_train_2`, delete the old entity under *Settings → Entities* and rename the new one. If the broker can't be reached, the app keeps writing the sensors the old way and logs `MQTT publish failed`.
 
 ## Weekends and public holidays
 
@@ -94,4 +140,22 @@ The page only answers Home Assistant's ingress (open it from the sidebar), with 
 
 ## Troubleshooting
 
-Open the **Log** tab. A wrong API key or station name shows up there as an error from Trafikverket.
+Start with the app's **Log** tab. Trafikverket's error messages are printed there.
+
+| What you see | Likely cause |
+|---|---|
+| *Can't reach Trafikverket* on the page | Wrong or missing API key, or no internet. The log shows the exact error. |
+| *No trains found* | A station name doesn't match Trafikverket's spelling, or no trains run in your window. |
+| Sensors missing after a restart | Normal. They come back at the app's next update. |
+| The train marker seems stuck | The train is between two stops it doesn't stop at, or Trafikverket hasn't reported the latest station yet. |
+| *Likely ~N min late* but no delay later | The estimate is learned from history. It gets better as more days are learned; the method shown under the card tells you how much it knows. |
+| `sensor.morning_train_2` after turning on MQTT | The old sensor still held the ID. Delete it under *Settings → Entities* and rename the new one. |
+| Log says `MQTT publish failed` | The broker isn't reachable or refused the login. Check that the Mosquitto app runs, or the `mqtt_` options. The sensors keep working the old way meanwhile. |
+| Bus card says *Trafiklab didn't accept the key* | Check `trafiklab_key`. It must be a key for **Trafiklab Realtime APIs**, and a new key can take a few minutes to start working. |
+| Bus card says *no bus stop called …* | Set `bus_stop` / `bus_city_stop` to the name Trafiklab uses, as on UL's site or in the UL app. |
+| No buses although the train is cancelled | Buses only show for your usual departures (when you have set them) and within `bus_window_minutes`. Check `bus_lines`. |
+| Log says `SMHI weather failed` | SMHI couldn't be reached. The app retries every 5 minutes and works without weather meanwhile. `SMHI weather: N forecast hours for …` means it works. |
+| A traffic message is in the grey row, not the red card | Your trains aren't late or cancelled right now, so it isn't hitting you. It moves to the red card if they are. |
+| Log says `history: … was damaged and is kept as …` | The history file couldn't be read (for example after a crash). The app keeps the old file and starts a new history. |
+| The page says *403 Forbidden* | It was opened directly on port 8099. Open it from the sidebar instead, which goes through Home Assistant's login. |
+| Main card shows the wrong train | Set `usual_departure` to your train's timetabled time, for example `07:12`. The page says so if no train matches. |

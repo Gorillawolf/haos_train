@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from conftest import SOUTH, at
 from test_app import D, NOW, server, browser  # noqa: F401  (shared fixtures)
-from test_features import FakeBroker, page_with, _status  # noqa: F401
+from test_disruptions_and_mqtt import FakeBroker, page_with, _status  # noqa: F401
 
 SNOWY = dict(air_temperature=-3.0, precipitation_amount_mean=0.8, symbol_code=26)
 

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 from conftest import SOUTH, at
 from test_app import D, server, browser  # noqa: F401  (shared fixtures)
-from test_features import page_with, _status  # noqa: F401
+from test_disruptions_and_mqtt import page_with, _status  # noqa: F401
 
 SAT = date(2026, 11, 28)
 KEY = "tl-secret-key-123"

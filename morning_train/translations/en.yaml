@@ -16,7 +16,7 @@ configuration:
     description: End of the morning time window, e.g. 08:00.
   usual_departure:
     name: 'Morning: your usual trains'
-    description: Departure times you usually take, e.g. 06:42,07:12. Used for the main card, notifications and bikes.
+    description: Departure times you usually take, e.g. 06:42,07:12. Within 4 minutes is close enough. Used for the main card, notifications and bikes.
   evening_to_station:
     name: Evening destination
     description: e.g. Gävle C.
@@ -28,7 +28,7 @@ configuration:
     description: End of the evening time window.
   evening_usual_departure:
     name: 'Evening: your usual trains'
-    description: Departure times you usually take in the evening.
+    description: Departure times you usually take in the evening. Within 4 minutes is close enough.
   dayoff_start:
     name: 'Weekends and holidays: from'
     description: Time window on days off (both directions).

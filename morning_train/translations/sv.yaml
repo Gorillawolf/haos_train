@@ -16,7 +16,7 @@ configuration:
     description: Slutet på morgonens tidsfönster, t.ex. 08:00.
   usual_departure:
     name: 'Morgon: dina vanliga tåg'
-    description: Avgångstider du brukar ta, t.ex. 06:42,07:12. Används för huvudkortet, notiser och cyklar.
+    description: Avgångstider du brukar ta, t.ex. 06:42,07:12. Det räcker att tiden stämmer på 4 minuter när. Används för huvudkortet, notiser och cyklar.
   evening_to_station:
     name: 'Kväll: till'
     description: T.ex. Gävle C.
@@ -28,7 +28,7 @@ configuration:
     description: Slutet på kvällens tidsfönster.
   evening_usual_departure:
     name: 'Kväll: dina vanliga tåg'
-    description: Avgångstider du brukar ta på kvällen.
+    description: Avgångstider du brukar ta på kvällen. Det räcker att tiden stämmer på 4 minuter när.
   dayoff_start:
     name: 'Helger och röda dagar: från kl'
     description: Tidsfönster på lediga dagar (båda riktningarna).

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.2
+- Usual departures match the nearest train within **4 minutes**, earlier or later (3 in 1.10.1), so the times don't have to be exact.
+- Housekeeping: `app.py` is split into nine smaller files and repeated code is gone. Nothing else changes on the page, in the sensors or in the alerts, except that *Other ways to get there* now explains a refused Trafiklab key instead of saying *HTTPError*.
+- The README is a short introduction; settings, attributes and troubleshooting are in the documentation tab.
+
+## 1.10.1
+- **Usual departures survive small timetable changes.** A usual departure now matches the nearest train within 3 minutes (07:39 follows the 07:38). Before, a train that had moved a minute silently lost its alerts. If nothing matches, the page and the log say so.
+- **Fix:** when an evening train was cancelled, the buses home were hidden behind *Other ways to get there*, which also asked for a Trafiklab key you may already have.
+- **Fix:** around midnight, an arrival at 00:15 was sorted before (and marked faster than) one at 23:50.
+- **Fix:** the history file was rewritten every minute even when nothing had changed. It is now written only on changes, which spares SD cards.
+- **Fix:** the example dashboard card showed the weekday sensors on days off. The example notification now covers the evening train too.
+
 ## 1.10.0
 - **Other ways to get there.** One card with trains and buses together on a time axis, sorted by when you *arrive*: each option shows departure, a bar to its arrival time, the walk there and *when to leave*; the fastest one you can still make is marked, and the bottom line says "Leave 06:56 for bus 115 · arrives 07:25". It opens by itself when your train is cancelled or very late (looking before and after it); on a normal day it's a closed card that fetches when you tap it. Tap a train to see its stops, tap a bus to see its stops and times. Buses need the Trafiklab key; only buses that really reach the city are shown.
 - New settings *walk_to_station_minutes* and *walk_to_bus_minutes*.
