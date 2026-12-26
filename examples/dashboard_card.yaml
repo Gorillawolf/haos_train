@@ -2,7 +2,7 @@
 type: markdown
 title: Tåg från Storvreta
 content: |
-  {% set work = states('sensor.morning_train') != 'no_service' or states('sensor.evening_train') != 'no_service' %}
+  {% set work = states('sensor.morning_train') != 'unavailable' or states('sensor.evening_train') != 'unavailable' %}
   {% set ents = ['sensor.morning_train', 'sensor.evening_train'] if work else ['sensor.to_uppsala_train', 'sensor.to_gavle_train'] %}
   {% for e in ents %}
   {% set s = states(e) %}

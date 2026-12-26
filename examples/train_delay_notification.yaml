@@ -1,6 +1,6 @@
 alias: "Morgontåg: notiser"
 description: >-
-  Notiser till din telefon om dina morgontåg: inställt, försenat, troligen sent (appens tidiga varning),
+  Notiser till din telefon om dina tåg morgon och kväll: inställt, försenat, troligen sent (appens tidiga varning),
   spårändring, trafikstörning och när det går i tid igen.
   Appen bestämmer själv när något är värt en notis (attributet alert_id ändras bara då): första notisen när
   tåget når din gräns, sedan bara när det blivit minst alert_step_minutes (5) min värre, aldrig för små
@@ -9,7 +9,9 @@ description: >-
 mode: queued
 triggers:
   - trigger: state
-    entity_id: sensor.morning_train
+    entity_id:            # these two run on workdays; sensor.to_uppsala_train / to_gavle_train on days off
+      - sensor.morning_train
+      - sensor.evening_train
     attribute: alert_id
 conditions:
   - condition: template

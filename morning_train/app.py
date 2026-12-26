@@ -905,10 +905,10 @@ def monthly_report(key, usual, today, months=6):
     for d, trains in h.get(key, {}).items():
         if d < today.isoformat():
             _fold(per, d, trains)
-    picks = usual_list(usual)
     out = []
     for m in sorted(per, reverse=True)[:months]:
         rows = per[m]
+        picks = usual_match(usual, rows, exact_first=False)
         mine = {p: r for p, r in rows.items() if p in picks}
         out.append({"month": m, "label": month_label(m),
                     "all": _stats(list((mine or rows).values())),
@@ -1126,7 +1126,7 @@ def cancelled_train(tr, f, trains, now):
     that was cancelled a little while ago (the card has moved on to the next train, but you still need a bus)."""
     if f and f["status"] == "cancelled":
         return f
-    picks = usual_list(tr["usual"])
+    picks = usual_match(tr["usual"], [x["planned"] for x in trains or []])
     for x in sorted(trains or [], key=lambda x: x["minutes"], reverse=True):
         planned = datetime.combine(now.date(), hm(x["planned"]), TZ)
         if x["status"] == "cancelled" and x["planned"] in picks and planned <= now <= planned + timedelta(minutes=BUS_WINDOW):
@@ -1161,7 +1161,7 @@ def bus_card(tr, f, now, trains=None):
     try:
         card["list"] = buses(to_city, around, before, after, ttl=ttl, trip_ttl=trip_ttl)
         for x in card["list"]:      # already left (also the ones before the cancelled train, once the time has come)
-            x["gone"] = datetime.combine(now.date(), hm(x["expected"]), TZ) < now - timedelta(minutes=1)
+            x["gone"] = _near(now, x["expected"]) < now - timedelta(minutes=1)
         if _bus["error"]:
             print("Trafiklab working again")
         _bus["error"] = None
@@ -1235,6 +1235,13 @@ def _hm_dt(day, s):
     return datetime.combine(day, hm(s), TZ) if s else None
 
 
+def _near(ref, s):
+    """The "HH:MM" closest to `ref`: 00:15 seen from 23:50 is after midnight, not almost a day earlier."""
+    if not s:
+        return None
+    return min((_hm_dt(ref.date() + timedelta(days=d), s) for d in (-1, 0, 1)), key=lambda x: abs(x - ref))
+
+
 def travel_options(tr, f, trains, now, with_buses=True):
     """Every way to get there soon, trains and buses together, sorted by when you ARRIVE: from each option the
     expected departure, the arrival, the walk there and when to leave home. The fastest reachable one is marked.
@@ -1245,51 +1252,52 @@ def travel_options(tr, f, trains, now, with_buses=True):
     around = _hm_dt(day, bad["planned"]) if bad else now
     items = []
     soon = [x for x in trains if x is bad or (x["status"] != "cancelled" and not x["departed"]
-                                               and _hm_dt(day, x["expected"]) >= now)]
+                                               and _near(_hm_dt(day, x["planned"]), x["expected"]) >= now)]
     soon = sorted(soon, key=lambda x: x["minutes"])[:5]
     arr = {}
     if soon:
         try:
             arr = train_arrivals(tr, day, _hm_dt(day, soon[0]["planned"]) - timedelta(minutes=5),
-                                 _hm_dt(day, soon[-1]["expected"]))
+                                 _near(_hm_dt(day, soon[-1]["planned"]), soon[-1]["expected"]))
         except Exception as e:
             print(tr["key"], "arrival times failed:", e)
     for x in soon:
         a = arr.get(str(x["id"]))
-        leave = _hm_dt(day, x["expected"]) - timedelta(minutes=WALK_STATION)
+        depart = _near(_hm_dt(day, x["planned"]), x["expected"])
+        leave = depart - timedelta(minutes=WALK_STATION)
         items.append({"mode": "train", "id": str(x["id"]), "line": None, "planned": x["planned"],
                       "depart": x["expected"], "delay": x["delay"], "cancelled": x["status"] == "cancelled",
                       "arrive": a[1] if a else None, "arrive_planned": a[0] if a else None,
                       "where": x.get("track"), "walk": WALK_STATION, "leave": leave.strftime("%H:%M"),
                       "reachable": leave >= now - timedelta(minutes=1), "no_bike": bool(x.get("no_bike")),
                       "likely": (x.get("prediction") or {}).get("delay") if x.get("likely_late") else None,
-                      "mine": x is bad})
+                      "mine": x is bad, "_dep": depart, "_arr": _near(depart, a and a[1])})
     bus_err = None
-    if with_buses and BUS_ON and tr["to"] == UP and tr["key"] != "evening":
+    bus_trip_ = tr["to"] == UP and tr["key"] != "evening"        # the bus stops are only set up towards the city
+    if with_buses and BUS_ON and bus_trip_:
         try:
             before = BUS_WINDOW if bad else 0
             for b in buses(True, around, before, 60 if not bad else BUS_WINDOW + 15, limit=5):
-                leave = _hm_dt(day, b["expected"]) - timedelta(minutes=WALK_BUS)
+                depart = _near(around, b["expected"])
+                leave = depart - timedelta(minutes=WALK_BUS)
                 items.append({"mode": "bus", "id": f'{b["trip"][0]}:{b["trip"][1]}', "line": b["line"],
                               "planned": b["planned"], "depart": b["expected"], "delay": b["delay"],
                               "cancelled": b["cancelled"] or b.get("arrival_cancelled", False),
                               "arrive": b["arrives"], "arrive_planned": None, "where": b["platform"],
                               "stop": b["stop"], "walk": WALK_BUS, "leave": leave.strftime("%H:%M"),
                               "reachable": leave >= now - timedelta(minutes=1), "no_bike": False, "likely": None,
-                              "mine": False, "trip": b["trip"]})
+                              "mine": False, "trip": b["trip"], "_dep": depart, "_arr": _near(depart, b["arrives"])})
         except Exception as e:
             bus_err = str(e) if isinstance(e, TrafikverketError) else type(e).__name__
-    def key(o):
-        arrive = o["arrive"] or "99:99"
-        return (o["cancelled"] or not o["reachable"], arrive, o["depart"])
-    items.sort(key=key)
+    items.sort(key=lambda o: (o["cancelled"] or not o["reachable"], o["_arr"] is None, o["_arr"] or o["_dep"], o["_dep"]))
+    items = [_public(o) for o in items]
     best = next((o for o in items if not o["cancelled"] and o["reachable"] and o["arrive"] and not o["mine"]), None)
     for o in items:
         o["best"] = o is best
     return {"reason": reason, "trouble": bad and bad["planned"], "open": bool(bad), "to": tr["to"],
             "list": items, "best": best and {k: best.get(k) for k in ("mode", "line", "id", "depart", "arrive", "leave",
                                                                         "where", "stop")},
-            "bus_error": bus_err, "buses": bool(BUS_ON and tr["to"] == UP and tr["key"] != "evening"),
+            "bus_error": bus_err, "buses": BUS_ON and bus_trip_, "need_key": bus_trip_ and not BUS_ON,
             "walk_station": WALK_STATION, "walk_bus": WALK_BUS, "updated": now.strftime("%H:%M")}
 
 
@@ -1627,8 +1635,8 @@ def alert_step(tr, trains, f, now, dis=(), bus=None, basis=None):
     At most one push per poll (the most important); the rest follow on the next polls.
     Returns the current alert {id, kind, train, title, message, time} (the newest one sent today) or None."""
     day = now.date().isoformat()
-    picks = usual_list(tr["usual"])
-    mine = [x for x in trains if (x["planned"] in picks if picks else (f is not None and x["id"] == f["id"]))]
+    picks = usual_match(tr["usual"], [x["planned"] for x in trains])
+    mine = [x for x in trains if (x["planned"] in picks if usual_list(tr["usual"]) else (f is not None and x["id"] == f["id"]))]
     with HIST_LOCK:
         h = load_hist()
         st = h.setdefault("_alerts", {}).get(tr["key"])
@@ -1921,12 +1929,15 @@ def load_hist():
 
 
 def record(day, key, trains):
-    with HIST_LOCK:
-        h = load_hist()
-        h.setdefault(key, {})[day.isoformat()] = {
-            x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"],
+    """Save today's trains in the day-by-day history. Only a change is written: this runs every minute."""
+    rows = {x["id"]: {"planned": x["planned"], "delay": x["delay"], "status": x["status"],
                       **({"ahead": [x["ahead"]["delay"], x["ahead"]["gap"]]} if x.get("ahead") else {})}
             for x in trains}
+    with HIST_LOCK:
+        if read_hist().get(key, {}).get(day.isoformat()) == rows:
+            return
+        h = load_hist()
+        h.setdefault(key, {})[day.isoformat()] = rows
         for k in list(h):
             if k.startswith("_"):
                 continue
@@ -1951,6 +1962,30 @@ def usual_list(usual):
     return out
 
 
+USUAL_SLACK = 3      # minutes a usual departure may differ from the timetable (which shifts a little now and then)
+
+
+def usual_match(usual, planned, exact_first=True):
+    """The departures in `planned` ("HH:MM") that are your usual ones: the exact time, or else the nearest within
+    USUAL_SLACK minutes. exact_first=False takes every one within the slack (a month can hold both 07:38 and 07:39)."""
+    def mins(s):
+        return int(s[:2]) * 60 + int(s[3:5])
+    planned, out = {p for p in planned if re.fullmatch(r"\d\d:\d\d", p)}, set()
+    for u in usual_list(usual):
+        if u in planned and exact_first:
+            out.add(u)
+        elif re.fullmatch(r"\d\d:\d\d", u):
+            near = sorted((abs(mins(p) - mins(u)), p) for p in planned if abs(mins(p) - mins(u)) <= USUAL_SLACK)
+            out.update(p for _, p in (near[:1] if exact_first else near))
+    return out
+
+
+def usual_missing(usual, trains):
+    """Usual departures that match no train today (a changed timetable or a typo): they would never give an alert."""
+    planned = [x["planned"] for x in trains]
+    return [u for u in usual_list(usual) if not usual_match(u, planned)] if trains else []
+
+
 def focus(trains, now, usual=""):
     """The train to show. With usual departures (e.g. "06:42,07:12"), follow the first of them that hasn't left yet;
     once they have all left, move on to the next train in the window that hasn't left (missed yours, or going later).
@@ -1961,7 +1996,8 @@ def focus(trains, now, usual=""):
 
     def upcoming(pool):
         return next((x for x in pool if not x["departed"] and x["minutes"] + x["delay"] >= cur - 1), None)
-    mine = [x for x in trains if x["planned"] in usual_list(usual)]
+    picks = usual_match(usual, [x["planned"] for x in trains])
+    mine = [x for x in trains if x["planned"] in picks]
     return upcoming(mine) or upcoming(trains) or trains[-1]
 
 
@@ -1970,7 +2006,8 @@ def history_view(key, usual=""):
     for d in sorted(h)[-14:]:
         ts = list(h[d].values())
         order = {"cancelled": 2, "delayed": 1, "on_time": 0}
-        mine = [x for x in ts if x["planned"] in usual_list(usual)]
+        picks = usual_match(usual, [x["planned"] for x in ts])
+        mine = [x for x in ts if x["planned"] in picks]
         pick = max(mine or ts, key=lambda x: (order[x["status"]], x["delay"])) if (mine or ts) else None
         rows.append({"date": d, **(pick or {"status": "none", "delay": 0})})
     return rows
@@ -1984,9 +2021,9 @@ def sensor_attributes(tr, f):
     wx = f and st.get("weather")
     mon = (st.get("report") or [None])[0]
     bl = ((st.get("bus") or {}).get("list") or []) if f else []
-    picks = usual_list(tr["usual"])
+    picks = usual_match(tr["usual"], [x["planned"] for x in st.get("trains") or []])
     nob = sorted(x["planned"] for x in st.get("trains") or []
-                 if x.get("no_bike") and not x["departed"] and (x["planned"] in picks if picks else x is f))
+                 if x.get("no_bike") and not x["departed"] and (x["planned"] in picks if tr["usual"] else x is f))
     nb = next((b for b in bl if not b["cancelled"] and not b.get("gone")), None)
     return {
         "from": tr["from"], "to": tr["to"], "usual_departures": usual_list(tr["usual"]),
@@ -2098,6 +2135,10 @@ def refresh(now):
             mark_tracks(now.date(), trains)
             settle_predictions(tr["key"], now.date(), trains)
             f = focus(trains, now, tr["usual"])
+            missing = usual_missing(tr["usual"], trains)
+            if missing != s.get("usual_missing", []):
+                if missing:
+                    print(f"{tr['key']}: no train at {', '.join(missing)} today, check your usual departures")
             route, wx = None, None
             if f and f["status"] != "cancelled":
                 try:
@@ -2149,7 +2190,7 @@ def refresh(now):
             except Exception as e:
                 print(tr["key"], "alerts failed:", e)
             with lock:
-                s.update(trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx, bus=bc,
+                s.update(usual_missing=missing, trains=trains, route=route, error=None, disruptions=dis, nearby=near, weather=wx, bus=bc,
                          accuracy=accuracy(tr["key"], now.date()), alert=al, options=opts,
                          report=monthly_report(tr["key"], tr["usual"], now.date()))
             publish(tr, f)
