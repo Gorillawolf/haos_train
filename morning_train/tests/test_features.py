@@ -420,7 +420,7 @@ def test_trafikverket_error_text_reaches_the_log(make_app, monkeypatch):
     def refuse(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
-    q = _original_query(app)
+    q = app.real_query
     with pytest.raises(app.TrafikverketError, match="HTTP 400: ObjectType 'TrainMessage' does not exists"):
         q("<REQUEST/>")
 
@@ -434,17 +434,7 @@ def test_error_inside_an_ok_answer_is_raised(make_app, monkeypatch):
         def read(self, *a): return b'{"RESPONSE":{"RESULT":[{"ERROR":{"MESSAGE":"Invalid query attribute X"}}]}}'
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: R())
     with pytest.raises(app.TrafikverketError, match="Invalid query attribute X"):
-        _original_query(app)("<REQUEST/>")
-
-
-def _original_query(app):
-    """make_app swaps query() for the fake; rebuild the real one from the module source for these two tests."""
-    import types
-    src = open(os.path.join(ADDON, "app.py")).read()
-    start, end = src.index("def query(xml):"), src.index("def sig(name):")
-    ns = dict(app.__dict__)
-    exec(compile(src[start:end], "app.py", "exec"), ns)
-    return types.FunctionType(ns["query"].__code__, ns)
+        app.real_query("<REQUEST/>")
 
 
 def test_warning_disappears_soon_after_its_expected_end(make_app, fake):

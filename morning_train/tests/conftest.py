@@ -1,5 +1,6 @@
 """Test helpers: a fake Trafikverket API and a fresh copy of the app for every test."""
-import importlib.util
+import glob
+import importlib
 import json
 import os
 import re
@@ -202,6 +203,33 @@ class FakeTrafiklab:
         raise AssertionError(url)
 
 
+MODULES = sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ADDON, "*.py")))
+
+
+class App:
+    """All of the app's modules as one: reading finds a name in whichever module has it, and setting (patching) one
+    replaces it in every module that uses it."""
+
+    def __init__(self, mods):
+        self.__dict__["_mods"] = mods
+
+    def __getattr__(self, name):
+        for m in self._mods:
+            if hasattr(m, name):
+                return getattr(m, name)
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        users = [m for m in self._mods if hasattr(m, name)]
+        if not users:
+            raise AttributeError(name)
+        for m in users:
+            setattr(m, name, value)
+
+    def __delattr__(self, name):
+        pass            # monkeypatch cleaning up: nothing to undo, the next make_app imports everything afresh
+
+
 @pytest.fixture
 def fake():
     return FakeTrafikverket()
@@ -209,7 +237,7 @@ def fake():
 
 @pytest.fixture
 def make_app(tmp_path, monkeypatch, fake):
-    """make_app(**options) -> a freshly imported app module wired to the fake API and a temp data folder."""
+    """make_app(**options) -> the freshly imported app wired to the fake API and a temp data folder."""
 
     def _make(**options):
         opts = {"api_key": "test", "from_station": "Storvreta", "history_days": 0, **options}
@@ -217,10 +245,11 @@ def make_app(tmp_path, monkeypatch, fake):
         monkeypatch.setenv("DATA_DIR", str(tmp_path))
         monkeypatch.setenv("WEB_DIR", os.path.join(ADDON, "web"))
         monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
-        spec = importlib.util.spec_from_file_location("train_app", os.path.join(ADDON, "app.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["train_app"] = mod
-        spec.loader.exec_module(mod)
+        monkeypatch.syspath_prepend(ADDON)
+        for m in MODULES:
+            sys.modules.pop(m, None)            # the settings are read on import: start fresh
+        mod = App([importlib.import_module(m) for m in MODULES])
+        mod.__dict__["real_query"] = mod.query
         mod.query = fake.query
         mod.get_json = lambda url: fake.tl.get(url) if "trafiklab" in url else fake.smhi(url)
         return mod
